@@ -1,0 +1,61 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.venv/
+.venv-manim/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+*.egg
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Node / Frontend
+node_modules/
+.next/
+out/
+frontend/.next/
+frontend/out/
+frontend/node_modules/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# SQLite conversation storage
+conversations.db
+backend/conversations.db
+
+# ChromaDB vector storage
+chroma_db/
+backend/chroma_db/
+
+# Uploaded documents
+documents/
+backend/documents/
+
+# Manim generated assets
+assets/slides/manim_media/
+assets/slides/VoiceInterviewLoop.gif

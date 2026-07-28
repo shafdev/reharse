@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Assistant</title>
+  <link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body>
+  <aside class="history">
+    <div class="history-top">
+      <h1>Voice Assistant</h1>
+      <button id="new-conversation" class="icon-button" title="New conversation" aria-label="New conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+    <input id="history-search" class="search" type="search" placeholder="Search conversations">
+    <div id="conversation-list" class="conversation-list"></div>
+  </aside>
+
+  <main class="workspace">
+    <header class="session-header">
+      <div>
+        <input id="conversation-title" class="title-input" value="New conversation" aria-label="Conversation title">
+        <div id="connection-state" class="subtle">Disconnected</div>
+      </div>
+      <button id="archive-conversation" class="icon-button" title="Archive conversation" aria-label="Archive conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M10 12h4M2 3h20v5H2z"/></svg>
+      </button>
+    </header>
+
+    <section id="messages" class="messages" aria-live="polite"></section>
+
+    <form id="composer" class="composer">
+      <button id="voice-toggle" class="voice-button" type="button" title="Connect microphone" aria-label="Connect microphone">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+      </button>
+      <textarea id="message-input" rows="1" placeholder="Type a reply or use the mic"></textarea>
+      <button id="send-message" class="send-button" type="submit" title="Send message" aria-label="Send message">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      </button>
+    </form>
+  </main>
+
+  <script src="app.js?v=2"></script>
+</body>
+</html>

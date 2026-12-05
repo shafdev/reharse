@@ -18,6 +18,11 @@ class TTSProvider(ABC):
         - Browser-side decoding via AudioContext.decodeAudioData()
     """
 
+    name: str
+
+    async def aclose(self) -> None:
+        """Release any resources owned by the adapter."""
+
     @abstractmethod
     async def synthesize(self, text: str, voice: str | None = None) -> bytes:
         """Convert text to audio bytes.

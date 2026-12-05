@@ -5,7 +5,9 @@
 # Loaded once at startup and cached via lru_cache.
 
 from functools import lru_cache
+from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +21,8 @@ class Settings(BaseSettings):
     # ── App ───────────────────────────────────────────────────────────────────
     app_env: str = "development"
     log_level: str = "INFO"
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
 
     # ── GCP ───────────────────────────────────────────────────────────────────
     gcp_project_id: str = ""
@@ -27,6 +31,8 @@ class Settings(BaseSettings):
     # ── LLM — OpenAI ──────────────────────────────────────────────────────────
     openai_api_key: str = ""
     openai_model: str = "gpt-4o"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_endpoint_models: dict[str, str] = {}
 
     # ── LLM — DeepSeek (uses same openai SDK, different base_url) ─────────────
     deepseek_api_key: str = ""
@@ -59,8 +65,14 @@ class Settings(BaseSettings):
     # webrtcvad scale: 0 (least aggressive) → 3 (most aggressive / noise-resistant)
     vad_aggressiveness: int = 3
 
-    # ── TTS ────────────────────────────────────────────────────────────────────
+    # ── Speech providers ───────────────────────────────────────────────────────
+    stt_provider: Literal["gcp", "elevenlabs"] = "gcp"
+    tts_provider: Literal["gcp", "elevenlabs"] = "gcp"
     tts_voice: str = "en-US-Chirp3-HD-Aoede"
+    elevenlabs_api_key: SecretStr = SecretStr("")
+    elevenlabs_stt_model: Literal["scribe_v2_realtime", "scribe_v3_live"] = "scribe_v2_realtime"
+    elevenlabs_tts_model: str = "eleven_flash_v2_5"
+    elevenlabs_voice_id: str = ""
 
 
 @lru_cache

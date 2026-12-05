@@ -1,0 +1,43 @@
+# Rehearse
+
+Rehearse is a voice and text chat app for interview practice. FastAPI serves the browser UI and API from the same origin.
+
+## Run from the checkout
+
+1. Start PostgreSQL with `docker compose up -d --wait postgres`, or set `DATABASE_URL` to your existing PostgreSQL instance.
+2. If you need an environment file, copy `.env.example` to `.env`. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, then create the demo account as described below.
+3. Run `uv run uvicorn app.main:app --env-file .env --port 8000`. Open [http://localhost:8000](http://localhost:8000).
+4. Sign in with the demo account. Open **Settings**, enter the **OpenAI base URL** and its **API key**, and choose **Save settings**. Go back to chat to type a message or connect the microphone.
+
+Settings offers OpenAI, DeepSeek, and any additional endpoints configured by the server operator. Set `OPENAI_BASE_URL` and `OPENAI_MODEL` to choose the default. Add other OpenAI-compatible endpoints with `OPENAI_ENDPOINT_MODELS`, a JSON object mapping base URLs to model IDs. The server checks the selected URL before forwarding the key.
+
+## Set up invite-only access
+
+1. In your Supabase project, enable email/password sign-in and turn off **Allow new users to sign up** and **Allow anonymous sign-ins**.
+2. In **Authentication → Users**, add a user with an email and password. Confirm the email for the account you create. Give the reviewer the demo URL and those credentials.
+3. Configure the Supabase project URL in `SUPABASE_URL` and its `sb_publishable_…` key in `SUPABASE_PUBLISHABLE_KEY`. Rehearse sends passwords directly to Supabase and verifies the returned access token before opening chat or voice.
+
+Rehearse keeps the Supabase access token for the browser tab. After it expires, sign in again. Give reviewers separate accounts if their conversation histories should stay private from each other. Browsers signed in to the same account share that account’s history. [Supabase Auth configuration](https://supabase.com/docs/guides/auth/general-configuration) · [Creating a user](https://supabase.com/docs/reference/javascript/auth-admin-createuser)
+
+## Deploy the demo
+
+Run Uvicorn from the checkout behind an HTTPS endpoint that forwards WebSockets. Use `--host 0.0.0.0` and the port assigned by the host. Set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in the deployment environment. If a reverse proxy terminates TLS, preserve the public Host header and configure Uvicorn to trust the proxy’s forwarded scheme. The browser sends the key over HTTPS for text and WSS for voice. Local loopback URLs also work.
+
+Text chat starts with PostgreSQL and a visitor’s model API key. Voice calls use the deployer’s configured speech providers.
+
+Rehearse forwards the key to the selected model provider. The key is held in memory for the current tab and active requests or voice connection. A different endpoint requires entering its key. Visitors can clear or replace the key at any time. FastAPI derives the conversation owner from the verified Supabase account. Earlier conversations for that account remain available across browsers. Guest history created before Supabase sign-in needs an explicit ownership migration.
+
+## Configure speech providers
+
+`STT_PROVIDER` and `TTS_PROVIDER` each accept `gcp` or `elevenlabs`. Both default to Google Cloud, which uses Application Default Credentials and requires the corresponding Speech-to-Text or Text-to-Speech API.
+
+To use ElevenLabs for both, add these values to the backend environment and restart Uvicorn.
+
+```dotenv
+STT_PROVIDER=elevenlabs
+TTS_PROVIDER=elevenlabs
+ELEVENLABS_API_KEY=your_elevenlabs_api_key
+ELEVENLABS_VOICE_ID=your_elevenlabs_voice_id
+```
+
+Use an ElevenLabs key with access to the selected speech APIs. The voice ID is required for ElevenLabs TTS. Defaults are `scribe_v2_realtime` for recognition and `eleven_flash_v2_5` for synthesis. Override them with `ELEVENLABS_STT_MODEL` and `ELEVENLABS_TTS_MODEL`. The browser continues to use the model API key from Settings for chat replies. [ElevenLabs realtime speech recognition](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) · [ElevenLabs speech synthesis](https://elevenlabs.io/docs/api-reference/text-to-speech/convert/)

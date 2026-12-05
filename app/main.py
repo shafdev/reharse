@@ -5,11 +5,17 @@
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from httpx import AsyncClient
 
 from . import db
+from .api.browser_session import router as browser_session_router
+from .api.conversations import router as conversations_router
+from .api.ws_test import test_router
 from .config import get_settings
 
 settings = get_settings()
@@ -23,8 +29,12 @@ logging.basicConfig(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.connect()
-    yield
-    await db.disconnect()
+    try:
+        async with AsyncClient(timeout=6, follow_redirects=False) as auth_http:
+            app.state.auth_http = auth_http
+            yield
+    finally:
+        await db.disconnect()
 
 
 app = FastAPI(
@@ -34,23 +44,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
 @app.get("/health", tags=["health"])
 async def health() -> dict:
     """Health check endpoint. Returns 200 when the server is running."""
     return {"status": "ok", "env": settings.app_env}
 
 
-from .api.conversations import router as conversations_router
-from .api.ws_test import test_router
-
+app.include_router(browser_session_router)
 app.include_router(conversations_router)
 app.include_router(test_router)
+frontend = Path(__file__).resolve().parent.parent / "frontend"
+
+
+@app.get("/settings", include_in_schema=False)
+@app.get("/settings/", include_in_schema=False)
+@app.get("/login", include_in_schema=False)
+@app.get("/login/", include_in_schema=False)
+async def frontend_page() -> FileResponse:
+    return FileResponse(frontend / "index.html")
+
+
+app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")

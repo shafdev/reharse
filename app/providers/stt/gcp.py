@@ -15,11 +15,12 @@ import threading
 from google.cloud import speech
 
 from ...config import get_settings
+from .base import RecognitionEvent, STTProvider
 
 logger = logging.getLogger(__name__)
 
 
-class GCPSTTProvider:
+class GCPSTTProvider(STTProvider):
     """
     Batch Speech-to-Text using Google Cloud Speech-to-Text v1 recognize API.
 
@@ -27,6 +28,8 @@ class GCPSTTProvider:
         stt = GCPSTTProvider()
         text = await stt.transcribe(audio_bytes, domain="swe")
     """
+
+    name = "Google Cloud Speech-to-Text"
 
     def __init__(self):
         self.settings = get_settings()
@@ -132,6 +135,7 @@ class StreamingSession:
         self._audio_q: queue.Queue = queue.Queue()   # bytes → GCP thread
         self._result_q: queue.Queue = queue.Queue()  # results ← GCP thread
         self._thread  = threading.Thread(target=self._run, daemon=True)
+        self._stopped = False
 
     def start(self) -> None:
         """Start the background thread that opens the GCP streaming session."""
@@ -140,14 +144,20 @@ class StreamingSession:
 
     def feed(self, chunk: bytes) -> None:
         """Push one audio chunk into the GCP stream."""
-        self._audio_q.put(chunk)
+        if not self._stopped:
+            self._audio_q.put(chunk)
 
     def stop(self) -> None:
         """Signal end-of-audio to GCP. The session will drain and finish."""
-        self._audio_q.put(None)
-        logger.info("STT streaming session stopped — draining")
+        if not self._stopped:
+            self._stopped = True
+            self._audio_q.put(None)
+            logger.info("STT streaming session stopped — draining")
 
-    def poll(self) -> list[dict | None]:
+    async def aclose(self) -> None:
+        self.stop()
+
+    def poll(self) -> list[RecognitionEvent]:
         """
         Non-blocking drain of the result queue.
         Returns a list that may contain:
@@ -174,7 +184,9 @@ class StreamingSession:
                 yield speech.StreamingRecognizeRequest(audio_content=chunk)
 
         try:
-            for response in self._client.streaming_recognize(self._config, requests()):
+            for response in self._client.streaming_recognize(
+                self._config, requests(), timeout=get_settings().max_answer_duration_seconds + 20,
+            ):
                 for result in response.results:
                     if result.alternatives:
                         self._result_q.put({
@@ -182,8 +194,8 @@ class StreamingSession:
                             "is_final": result.is_final,
                         })
         except Exception as e:
-            logger.error(f"GCP streaming STT error: {e}", exc_info=True)
-            self._result_q.put({"error": str(e)})
+            logger.warning("Google speech recognition failed (%s)", type(e).__name__)
+            self._result_q.put({"error": "Google speech recognition failed. Try speaking again."})
         finally:
             self._result_q.put(None)  # signal that the session is done
             logger.info("STT streaming session finished")

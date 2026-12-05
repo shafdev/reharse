@@ -3,45 +3,120 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Voice Assistant</title>
-  <link rel="stylesheet" href="styles.css?v=2">
+  <title>Rehearse</title>
+  <link rel="stylesheet" href="/styles.css?v=6">
 </head>
-<body>
-  <aside class="history">
+<body class="login-open">
+  <main class="login-page" id="login-page" aria-labelledby="login-title">
+    <header class="settings-header">
+      <h1 id="login-title">Sign in to Rehearse</h1>
+    </header>
+    <form id="login-form" class="model-key-form" method="post">
+      <label for="login-email">Email</label>
+      <input id="login-email" type="email" autocomplete="username" required>
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" required>
+      <p class="subtle">Use the credentials you received to access the demo.</p>
+      <div class="settings-actions">
+        <button id="sign-in" class="settings-button primary" type="submit" disabled>Sign in</button>
+      </div>
+      <p id="login-status" class="subtle settings-status" role="status">Checking your session…</p>
+    </form>
+  </main>
+
+  <aside class="history" id="chat-history" hidden>
     <div class="history-top">
-      <h1>Voice Assistant</h1>
+      <h1>Rehearse</h1>
+      <a id="settings-link" class="icon-button" href="/settings" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9.7 3 9 5.6l-1.5.9L4.9 6l-2.1 3.6L4.7 11v2l-1.9 1.4L4.9 18l2.6-.5 1.5.9.7 2.6h4.6l.7-2.6 1.5-.9 2.6.5 2.1-3.6-1.9-1.4v-2l1.9-1.4L19.1 6l-2.6.5-1.5-.9-.7-2.6Z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+      </a>
       <button id="new-conversation" class="icon-button" title="New conversation" aria-label="New conversation">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
     </div>
     <input id="history-search" class="search" type="search" placeholder="Search conversations">
-    <div id="conversation-list" class="conversation-list"></div>
+    <ul id="conversation-list" class="conversation-list" aria-label="Conversations"></ul>
   </aside>
 
-  <main class="workspace">
-    <header class="session-header">
-      <div>
-        <input id="conversation-title" class="title-input" value="New conversation" aria-label="Conversation title">
-        <div id="connection-state" class="subtle">Disconnected</div>
-      </div>
-      <button id="archive-conversation" class="icon-button" title="Archive conversation" aria-label="Archive conversation">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M10 12h4M2 3h20v5H2z"/></svg>
-      </button>
-    </header>
-
+  <main class="workspace" id="chat-page" aria-label="Chat" hidden>
     <section id="messages" class="messages" aria-live="polite"></section>
 
     <form id="composer" class="composer">
-      <button id="voice-toggle" class="voice-button" type="button" title="Connect microphone" aria-label="Connect microphone">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
-      </button>
-      <textarea id="message-input" rows="1" placeholder="Type a reply or use the mic"></textarea>
-      <button id="send-message" class="send-button" type="submit" title="Send message" aria-label="Send message">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-      </button>
+      <div id="connection-state" class="subtle composer-status" role="status">Opening Rehearse</div>
+      <div class="composer-controls">
+        <button id="voice-toggle" class="voice-button" type="button" title="Connect microphone" aria-label="Connect microphone" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+        </button>
+        <textarea id="message-input" rows="1" placeholder="Type a reply or use the mic" aria-label="Message"></textarea>
+        <button id="send-message" class="send-button" type="submit" title="Send message" aria-label="Send message" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        </button>
+      </div>
     </form>
   </main>
 
-  <script src="app.js?v=2"></script>
+  <main class="settings-page" id="settings-page" aria-labelledby="settings-title" hidden>
+    <header class="settings-header">
+      <h1 id="settings-title" tabindex="-1">Settings</h1>
+      <div class="settings-header-actions">
+        <a id="chat-link" class="settings-button" href="/">Back to chat</a>
+        <button id="sign-out" class="settings-button" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <form id="model-key-form" class="model-key-form" method="post">
+      <label for="model-base-url">OpenAI base URL</label>
+      <input id="model-base-url" type="url" list="model-endpoints" autocomplete="off"
+        spellcheck="false" aria-describedby="model-url-help" required disabled>
+      <datalist id="model-endpoints"></datalist>
+      <p id="model-url-help" class="subtle">Choose an endpoint supported by this deployment.</p>
+
+      <label for="model-key">API key</label>
+      <input id="model-key" type="password" autocomplete="off" spellcheck="false"
+        autocapitalize="off" maxlength="4096" aria-describedby="model-key-help" disabled>
+      <p id="model-key-help" class="subtle">Your key is kept in this tab.</p>
+
+      <div class="settings-actions">
+        <button id="save-model-settings" class="settings-button primary" type="submit" disabled>
+          Save settings
+        </button>
+        <button id="clear-model-key" class="settings-button" type="button" hidden>Clear key</button>
+      </div>
+      <p id="settings-status" class="subtle" role="status"></p>
+    </form>
+  </main>
+
+  <template id="conversation-row">
+    <li class="conversation-row">
+      <button class="conversation-item" type="button">
+        <strong></strong>
+        <span></span>
+      </button>
+      <button class="conversation-action rename-conversation" type="button" title="Rename conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 4 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z"/></svg>
+      </button>
+      <button class="conversation-action archive-conversation" type="button" title="Archive conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M10 12h4M2 3h20v5H2z"/></svg>
+      </button>
+    </li>
+  </template>
+
+  <dialog id="rename-dialog" class="rename-dialog" aria-labelledby="rename-title">
+    <form id="rename-form" method="dialog">
+      <h2 id="rename-title">Rename conversation</h2>
+      <label for="rename-input">New title</label>
+      <input id="rename-input" type="text" autocomplete="off" required autofocus>
+      <p id="rename-status" class="subtle" role="status"></p>
+      <div class="rename-actions">
+        <button id="cancel-rename" class="settings-button" type="button">Cancel</button>
+        <button id="save-rename" class="settings-button primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js?v=8"></script>
 </body>
 </html>

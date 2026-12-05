@@ -3,7 +3,14 @@
 import logging
 from typing import AsyncGenerator, Type, TypeVar
 
-from openai import AsyncOpenAI
+from httpx import AsyncClient
+from openai import (
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from pydantic import BaseModel, ValidationError
 from tenacity import retry, stop_after_attempt, wait_exponential
 
@@ -27,10 +34,23 @@ class OpenAILLMProvider(LLMProvider):
     - Automatically retries up to 3 times if the LLM hallucinates bad JSON.
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        base_url: str | None = None,
+        model: str | None = None,
+    ):
         self.settings = get_settings()
-        self.client = AsyncOpenAI(api_key=self.settings.openai_api_key)
-        self.model = self.settings.openai_model
+        self.client = AsyncOpenAI(
+            api_key=self.settings.openai_api_key if api_key is None else api_key,
+            base_url=self.settings.openai_base_url if base_url is None else base_url,
+            http_client=AsyncClient(follow_redirects=False),
+        )
+        self.model = self.settings.openai_model if model is None else model
+
+    async def aclose(self) -> None:
+        await self.client.close()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -124,6 +144,15 @@ class OpenAILLMProvider(LLMProvider):
             stream=True,
         )
         async for chunk in stream:
-            token = chunk.choices[0].delta.content
-            if token:
+            if chunk.choices and (token := chunk.choices[0].delta.content):
                 yield token
+
+
+def model_error(error: Exception) -> tuple[int, str]:
+    if isinstance(error, (AuthenticationError, PermissionDeniedError)):
+        return 401, "The model provider rejected this API key or denied model access."
+    if isinstance(error, RateLimitError):
+        return 429, "The model provider’s rate limit or usage quota was reached."
+    if isinstance(error, APITimeoutError):
+        return 504, "The model provider timed out. Try sending the message again."
+    return 502, "The model provider could not complete the request. Try again."

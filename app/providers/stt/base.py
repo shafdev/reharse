@@ -4,6 +4,34 @@
 # The simplified interface uses batch transcription (one call per utterance).
 
 from abc import ABC, abstractmethod
+from typing import Protocol, TypedDict
+
+
+class Transcript(TypedDict):
+    text: str
+    is_final: bool
+
+
+class RecognitionError(TypedDict):
+    error: str
+
+
+# A final transcript covers a segment. None means the whole stream is drained.
+RecognitionEvent = Transcript | RecognitionError | None
+
+
+class STTSession(Protocol):
+    def start(self) -> None: ...
+    def feed(self, chunk: bytes) -> None: ...
+    def stop(self) -> None: ...
+    def poll(self) -> list[RecognitionEvent]: ...
+    async def aclose(self) -> None: ...
+
+
+class StreamingSTTProvider(Protocol):
+    name: str
+
+    def new_session(self, domain: str = "swe") -> STTSession: ...
 
 
 class STTProvider(ABC):

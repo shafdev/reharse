@@ -19,6 +19,8 @@ class GCPTTSProvider(TTSProvider):
     asyncio event loop of the FastAPI server.
     """
 
+    name = "Google Cloud Text-to-Speech"
+
     def __init__(self):
         self.settings = get_settings()
 

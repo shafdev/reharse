@@ -21,6 +21,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -38,6 +42,7 @@ textarea {
 
 .history {
   height: 100vh;
+  height: 100dvh;
   border-right: 1px solid var(--line);
   background: var(--panel);
   padding: 16px;
@@ -47,8 +52,7 @@ textarea {
 }
 
 .history-top,
-.session-header,
-.composer {
+.composer-controls {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -86,7 +90,7 @@ h1 {
 .voice-button:focus-visible,
 .send-button:focus-visible,
 .search:focus-visible,
-.title-input:focus-visible,
+.rename-dialog input:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -103,7 +107,7 @@ svg {
 }
 
 .search,
-.title-input {
+.rename-dialog input {
   width: 100%;
   border: 1px solid var(--line);
   background: var(--panel-raised);
@@ -121,23 +125,75 @@ textarea::placeholder {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
   overflow-y: auto;
 }
 
-.conversation-item {
+.conversation-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
   border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.conversation-row:hover,
+.conversation-row:focus-within,
+.conversation-row.active {
+  background: var(--panel-strong);
+  border-color: var(--line);
+}
+
+.conversation-item {
+  flex: 1;
+  min-width: 0;
+  border: 0;
   background: transparent;
   color: var(--ink);
-  border-radius: 8px;
-  padding: 10px;
+  border-radius: 7px;
+  padding: 9px 8px 9px 10px;
   text-align: left;
   cursor: pointer;
 }
 
-.conversation-item:hover,
-.conversation-item.active {
-  background: var(--panel-strong);
-  border-color: var(--line);
+.conversation-action {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.conversation-action svg {
+  width: 16px;
+  height: 16px;
+}
+
+.conversation-action:hover:not(:disabled) {
+  background: var(--panel-raised);
+  color: var(--ink);
+}
+
+.conversation-item:focus-visible,
+.conversation-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .conversation-action {
+    width: 40px;
+    height: 44px;
+  }
 }
 
 .conversation-item strong,
@@ -160,35 +216,163 @@ textarea::placeholder {
 
 .workspace {
   height: 100vh;
+  height: 100dvh;
   min-width: 0;
+  min-height: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
-.session-header {
-  min-height: 72px;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--line);
+.subtle {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.settings-open,
+.login-open {
+  display: block;
+}
+
+.settings-page {
+  max-width: 608px;
+  margin: 0 auto;
+  padding: clamp(20px, 6vw, 56px) 20px;
+}
+
+.login-page {
+  max-width: 490px;
+  margin: 0 auto;
+  padding: clamp(28px, 10vh, 90px) 20px 20px;
+}
+
+.settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.settings-header h1 {
+  font-size: 26px;
+}
+
+.model-key-form {
+  display: grid;
+  gap: 8px;
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--panel);
 }
 
-.session-header > div {
+.model-key-form input,
+.settings-button {
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: var(--panel-raised);
+  color: var(--ink);
+}
+
+.model-key-form input {
   min-width: 0;
-  flex: 1;
+  width: 100%;
 }
 
-.title-input {
-  border-color: transparent;
-  padding: 4px 0;
-  font-size: 20px;
-  font-weight: 650;
-  background: transparent;
+.model-key-form p {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
 }
 
-.subtle,
-.label {
-  color: var(--muted);
-  font-size: 12px;
+.settings-actions,
+.settings-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-header-actions {
+  justify-content: flex-end;
+}
+
+.rename-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.rename-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+.rename-dialog form {
+  display: grid;
+  gap: 10px;
+}
+
+.rename-dialog h2,
+.rename-dialog p {
+  margin: 0;
+}
+
+.rename-dialog h2 {
+  font-size: 18px;
+}
+
+.rename-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.settings-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settings-button:not(:disabled) {
+  cursor: pointer;
+}
+
+.settings-button:hover:not(:disabled) {
+  background: var(--panel-strong);
+}
+
+.settings-button.primary {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+
+.settings-button.primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+.settings-button:focus-visible,
+.model-key-form input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.model-key-form .settings-status {
+  min-height: 1.25em;
+  margin: 0;
+}
+
+button:disabled,
+.model-key-form input:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .messages {
@@ -236,9 +420,16 @@ textarea::placeholder {
 }
 
 .composer {
+  display: grid;
+  gap: 6px;
   padding: 14px 20px;
   border-top: 1px solid var(--line);
   background: var(--panel);
+}
+
+.composer-status:empty,
+.rename-dialog p:empty {
+  display: none;
 }
 
 .voice-button.connected {
@@ -265,6 +456,7 @@ textarea::placeholder {
 
 textarea {
   flex: 1;
+  min-width: 0;
   min-height: 44px;
   max-height: 140px;
   resize: none;
@@ -280,15 +472,23 @@ textarea {
     grid-template-columns: 1fr;
   }
 
+  body:not(.settings-open):not(.login-open) {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
   .history {
     height: auto;
     max-height: 34vh;
+    max-height: 34dvh;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
 
   .workspace {
-    height: 66vh;
+    height: auto;
   }
 
 }

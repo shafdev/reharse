@@ -1,8 +1,22 @@
-const API_BASE = "http://localhost:8000";
-const USER_ID = "local";
+const ACCESS_TOKEN_STORAGE = "rehearse.supabase.access";
 
 const state = {
+  ready: false,
+  signedIn: false,
+  accessToken: "",
+  authConfig: null,
+  returnAfterLogin: "/",
+  apiKey: "",
+  baseUrl: "",
+  modelEndpoints: new Map(),
+  sending: false,
+  connecting: false,
+  loadingConversation: false,
+  voiceAttempt: 0,
+  navigation: 0,
   conversations: [],
+  historyRequest: 0,
+  archiving: new Set(),
   activeConversationId: null,
   messages: [],
   ws: null,
@@ -12,6 +26,7 @@ const state = {
   audioQueue: [],
   queueRunning: false,
   allChunksSent: false,
+  audioFallbackText: "",
   pendingText: null,
   currentSource: null,
   currentUserText: "",
@@ -22,29 +37,177 @@ const state = {
 };
 
 const els = {
+  loginPage: document.getElementById("login-page"),
+  loginForm: document.getElementById("login-form"),
+  loginEmail: document.getElementById("login-email"),
+  loginPassword: document.getElementById("login-password"),
+  loginStatus: document.getElementById("login-status"),
+  signIn: document.getElementById("sign-in"),
+  signOut: document.getElementById("sign-out"),
+  history: document.getElementById("chat-history"),
+  chatPage: document.getElementById("chat-page"),
+  settingsPage: document.getElementById("settings-page"),
+  settingsTitle: document.getElementById("settings-title"),
+  settingsLink: document.getElementById("settings-link"),
+  chatLink: document.getElementById("chat-link"),
   list: document.getElementById("conversation-list"),
+  conversationRow: document.getElementById("conversation-row"),
   search: document.getElementById("history-search"),
   newConversation: document.getElementById("new-conversation"),
-  archive: document.getElementById("archive-conversation"),
-  title: document.getElementById("conversation-title"),
+  renameDialog: document.getElementById("rename-dialog"),
+  renameForm: document.getElementById("rename-form"),
+  renameInput: document.getElementById("rename-input"),
+  renameStatus: document.getElementById("rename-status"),
+  cancelRename: document.getElementById("cancel-rename"),
+  saveRename: document.getElementById("save-rename"),
   connection: document.getElementById("connection-state"),
   messages: document.getElementById("messages"),
   composer: document.getElementById("composer"),
   input: document.getElementById("message-input"),
+  send: document.getElementById("send-message"),
   voice: document.getElementById("voice-toggle"),
+  keyForm: document.getElementById("model-key-form"),
+  baseUrl: document.getElementById("model-base-url"),
+  modelEndpoints: document.getElementById("model-endpoints"),
+  urlHelp: document.getElementById("model-url-help"),
+  keyInput: document.getElementById("model-key"),
+  saveSettings: document.getElementById("save-model-settings"),
+  clearKey: document.getElementById("clear-model-key"),
+  keyHelp: document.getElementById("model-key-help"),
+  settingsStatus: document.getElementById("settings-status"),
 };
 
 function setConnection(text) {
-  els.connection.textContent = text;
+  els.connection.textContent = text === "Ready" ? "" : text;
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+  const accessToken = state.accessToken;
+  const response = await fetch(path, {
     ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
+      ...options.headers,
+    },
   });
-  if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.headers.get("X-Rehearse-Login-Required") === "1" &&
+        accessToken === state.accessToken) {
+      requestSignIn("Sign in to continue.");
+    }
+    const detail = typeof payload.detail === "string" ? payload.detail : "The request could not be completed.";
+    throw Object.assign(new Error(detail), { status: response.status });
+  }
+  return payload;
+}
+
+function savedAccessToken() {
+  try {
+    return sessionStorage.getItem(ACCESS_TOKEN_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setAccessToken(token) {
+  state.accessToken = token;
+  try {
+    if (token) sessionStorage.setItem(ACCESS_TOKEN_STORAGE, token);
+    else sessionStorage.removeItem(ACCESS_TOKEN_STORAGE);
+  } catch {}
+}
+
+function updateControls() {
+  const settingsAvailable = state.signedIn && state.ready && window.isSecureContext;
+  const keyAvailable = settingsAvailable && Boolean(state.apiKey);
+  els.baseUrl.disabled = els.keyInput.disabled = els.saveSettings.disabled = !settingsAvailable;
+  els.clearKey.hidden = !state.apiKey;
+  const turnBlocked = !keyAvailable || state.sending || state.loadingConversation;
+  els.send.disabled = turnBlocked || state.connecting;
+  els.voice.disabled = turnBlocked;
+  const voiceLabel = state.ws || state.connecting ? "Disconnect microphone" : "Connect microphone";
+  els.voice.setAttribute("aria-label", voiceLabel);
+  els.voice.title = voiceLabel;
+  els.voice.setAttribute("aria-pressed", String(Boolean(state.ws || state.connecting)));
+}
+
+function normalizeBaseUrl(value) {
+  try {
+    const url = new URL(value.trim());
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        url.search || url.hash) return "";
+    return url.origin + url.pathname.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function updateSettingsHelp() {
+  const model = state.modelEndpoints.get(normalizeBaseUrl(els.baseUrl.value));
+  els.urlHelp.textContent = model
+    ? `Model for this endpoint: ${model}`
+    : "Choose an endpoint supported by this deployment.";
+  if (!window.isSecureContext) {
+    els.keyHelp.textContent = "Open Rehearse over HTTPS to use an API key.";
+    return;
+  }
+  els.keyHelp.textContent = state.apiKey
+    ? "A key is set for this tab. Enter another key to replace it."
+    : "Your key is kept in this tab.";
+}
+
+function currentChatPath() {
+  return ["/settings", "/settings/"].includes(window.location.pathname) ? "/settings" : "/";
+}
+
+function showPage(focus = false) {
+  const login = !state.signedIn;
+  const settings = !login && currentChatPath() === "/settings";
+  els.loginPage.hidden = !login;
+  els.history.hidden = els.chatPage.hidden = login || settings;
+  els.settingsPage.hidden = !settings;
+  document.body.classList.toggle("login-open", login);
+  document.body.classList.toggle("settings-open", settings);
+  document.title = login ? "Sign in · Rehearse" : settings ? "Settings · Rehearse" : "Rehearse";
+  els.keyInput.value = "";
+  if (settings) {
+    if (els.renameDialog.open) els.renameDialog.close();
+    if (state.ws || state.connecting) disconnectVoice("Ready");
+    els.baseUrl.value = state.baseUrl;
+    updateSettingsHelp();
+  }
+  if (focus) (login ? els.loginEmail : settings ? els.settingsTitle : els.settingsLink).focus();
+}
+
+function requestSignIn(message = "", returnPath = currentChatPath()) {
+  const wasSignedIn = state.signedIn;
+  state.signedIn = state.ready = false;
+  setAccessToken("");
+  state.apiKey = "";
+  if (!["/login", "/login/"].includes(window.location.pathname)) {
+    state.returnAfterLogin = returnPath;
+    window.history.replaceState(null, "", "/login");
+  }
+  if (wasSignedIn) {
+    state.historyRequest += 1;
+    state.conversations = [];
+    els.search.value = "";
+    if (els.renameDialog.open) els.renameDialog.close();
+    startDraftConversation();
+  }
+  els.loginPassword.value = "";
+  els.loginStatus.textContent = message;
+  els.signIn.disabled = !state.authConfig;
+  showPage(true);
+}
+
+function navigate(event) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  window.history.pushState(null, "", event.currentTarget.href);
+  showPage(true);
 }
 
 function messageNode(message) {
@@ -108,100 +271,183 @@ function renderConversationList() {
     return haystack.includes(query);
   });
 
-  els.list.replaceChildren();
-  visible.forEach((conversation) => {
-    const item = document.createElement("button");
-    item.className = "conversation-item";
-    if (conversation.id === state.activeConversationId) item.classList.add("active");
-    item.type = "button";
-    item.dataset.id = conversation.id;
-
-    const title = document.createElement("strong");
-    title.textContent = conversation.title;
-    const preview = document.createElement("span");
-    preview.textContent = conversation.preview || "No messages yet";
-    item.append(title, preview);
-    els.list.append(item);
-  });
+  const rows = document.createDocumentFragment();
+  for (const conversation of visible) {
+    const row = els.conversationRow.content.firstElementChild.cloneNode(true);
+    const item = row.querySelector(".conversation-item");
+    const rename = row.querySelector(".rename-conversation");
+    const archive = row.querySelector(".archive-conversation");
+    const active = conversation.id === state.activeConversationId;
+    row.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "true");
+    item.disabled = rename.disabled = archive.disabled = state.archiving.has(conversation.id);
+    item.querySelector("strong").textContent = conversation.title;
+    item.querySelector("span").textContent = conversation.preview || "No messages yet";
+    rename.setAttribute("aria-label", `Rename ${conversation.title}`);
+    archive.setAttribute("aria-label", `Archive ${conversation.title}`);
+    item.addEventListener("click", () => {
+      loadConversation(conversation.id).catch((error) => setConnection(error.message));
+    });
+    rename.addEventListener("click", () => openRenameDialog(conversation));
+    archive.addEventListener("click", () => archiveConversation(conversation.id));
+    rows.append(row);
+  }
+  els.list.replaceChildren(rows);
 }
 
 async function loadConversations() {
-  state.conversations = await api(`/api/conversations?user_id=${USER_ID}`);
+  const request = ++state.historyRequest;
+  const conversations = await api("/api/conversations");
+  if (request !== state.historyRequest) return;
+  state.conversations = conversations;
   renderConversationList();
+}
+
+function openRenameDialog(conversation) {
+  if (els.saveRename.disabled || state.archiving.has(conversation.id)) return;
+  els.renameForm.dataset.id = conversation.id;
+  els.renameInput.value = conversation.title;
+  els.renameStatus.textContent = "";
+  els.renameDialog.showModal();
+  els.renameInput.select();
+}
+
+async function archiveConversation(conversationId) {
+  if (state.archiving.has(conversationId)) return;
+  state.archiving.add(conversationId);
+  renderConversationList();
+  try {
+    await api(`/api/conversations/${conversationId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ archived: true }),
+    });
+    state.conversations = state.conversations.filter((item) => item.id !== conversationId);
+    if (state.activeConversationId === conversationId && !state.loadingConversation) {
+      startDraftConversation();
+    }
+    await loadConversations().catch(() => {});
+  } catch (error) {
+    setConnection(error.message);
+  } finally {
+    state.archiving.delete(conversationId);
+    renderConversationList();
+  }
 }
 
 async function loadConversation(conversationId) {
+  const navigation = ++state.navigation;
+  state.loadingConversation = true;
   disconnectVoice();
-  const conversation = await api(`/api/conversations/${conversationId}?user_id=${USER_ID}`);
-  state.activeConversationId = conversation.id;
-  state.messages = conversation.messages || [];
-  resetLiveMessages();
-  els.title.value = conversation.title;
-  renderConversationList();
-  renderMessages();
+  try {
+    const conversation = await api(`/api/conversations/${conversationId}`);
+    if (navigation !== state.navigation || state.archiving.has(conversationId)) return;
+    state.activeConversationId = conversation.id;
+    state.messages = conversation.messages || [];
+    resetLiveMessages();
+    renderConversationList();
+    renderMessages();
+    setConnection(state.apiKey ? "Ready" : "Add a model key in Settings");
+  } finally {
+    if (navigation === state.navigation) {
+      state.loadingConversation = false;
+      updateControls();
+    }
+  }
 }
 
 function startDraftConversation() {
+  state.navigation += 1;
+  state.loadingConversation = false;
   disconnectVoice();
   state.activeConversationId = null;
   state.messages = [];
   resetLiveMessages();
-  els.title.value = "New conversation";
   els.input.value = "";
-  setConnection("Ready");
+  setConnection(state.apiKey ? "Ready" : "Add a model key in Settings");
   renderConversationList();
   renderMessages();
 }
 
-async function createConversation() {
+async function ensureConversation(navigation) {
+  if (state.activeConversationId) return state.activeConversationId;
   const conversation = await api("/api/conversations", {
     method: "POST",
-    body: JSON.stringify({ user_id: USER_ID, title: "New conversation" }),
+    body: JSON.stringify({ title: "New conversation" }),
   });
+  if (navigation !== state.navigation) return null;
   state.activeConversationId = conversation.id;
   state.messages = [];
   resetLiveMessages();
-  els.title.value = conversation.title;
   renderConversationList();
   renderMessages();
-}
-
-async function ensureConversation() {
-  if (!state.activeConversationId) await createConversation();
+  return conversation.id;
 }
 
 async function sendTextMessage(content) {
-  await ensureConversation();
+  if (els.send.disabled) return;
+  const navigation = state.navigation;
+  const key = state.apiKey;
+  const baseUrl = state.baseUrl;
   const userMessage = { role: "user", content };
-  state.messages.push(userMessage);
-  renderMessages();
-  els.input.value = "";
-  setConnection("Thinking");
-
-  const result = await api(`/api/conversations/${state.activeConversationId}/messages`, {
-    method: "POST",
-    body: JSON.stringify({ content, user_id: USER_ID }),
-  });
-  state.messages = state.messages.filter((message) => message !== userMessage);
-  state.messages.push(...result.messages);
-  if (result.conversation?.title) els.title.value = result.conversation.title;
-  setConnection("Ready");
-  await loadConversations();
-  renderMessages();
+  state.sending = true;
+  updateControls();
+  try {
+    const conversationId = await ensureConversation(navigation);
+    if (!conversationId || key !== state.apiKey || baseUrl !== state.baseUrl) return;
+    state.messages.push(userMessage);
+    renderMessages();
+    els.input.value = "";
+    setConnection("Thinking");
+    const result = await api(`/api/conversations/${conversationId}/messages`, {
+      method: "POST",
+      headers: { "X-OpenAI-API-Key": key, "X-OpenAI-Base-URL": baseUrl },
+      body: JSON.stringify({ content }),
+    });
+    if (navigation === state.navigation && conversationId === state.activeConversationId) {
+      state.messages = state.messages.filter((message) => message !== userMessage);
+      state.messages.push(...result.messages);
+      setConnection(state.apiKey ? "Ready" : "Add a model key in Settings");
+      renderMessages();
+    }
+    await loadConversations().catch(() => {
+      if (navigation === state.navigation) setConnection("Message sent. History could not refresh.");
+    });
+  } catch (error) {
+    if (navigation === state.navigation) {
+      state.messages = state.messages.filter((message) => message !== userMessage);
+      if (!els.input.value) els.input.value = content;
+      setConnection(error.message);
+      renderMessages();
+    }
+  } finally {
+    state.sending = false;
+    updateControls();
+  }
 }
 
 async function setupMic() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  await ctx.audioWorklet.addModule("audio-worklet.js");
-  return { stream, ctx };
+  let ctx;
+  try {
+    ctx = new AudioContext({ sampleRate: 16000 });
+    await ctx.audioWorklet.addModule("/audio-worklet.js");
+    return { stream, ctx };
+  } catch (error) {
+    releaseMic(stream, ctx);
+    throw error;
+  }
 }
 
-function startMicStream() {
+function releaseMic(stream, ctx) {
+  stream?.getTracks().forEach((track) => track.stop());
+  ctx?.close().catch(() => {});
+}
+
+function startMicStream(socket) {
   const source = state.micCtx.createMediaStreamSource(state.stream);
   const node = new AudioWorkletNode(state.micCtx, "pcm-processor");
   node.port.onmessage = (event) => {
-    if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(event.data);
+    if (state.ws === socket && socket.readyState === WebSocket.OPEN) socket.send(event.data);
   };
   source.connect(node);
 }
@@ -214,20 +460,23 @@ function stopPlayback() {
   state.audioQueue = [];
   state.queueRunning = false;
   state.allChunksSent = false;
+  state.audioFallbackText = "";
   state.pendingText = null;
 }
 
-async function scheduleAudio(arrayBuffer, text) {
+async function scheduleAudio(arrayBuffer, text, socket) {
   if (!state.playbackCtx || state.playbackCtx.state === "closed") {
     state.playbackCtx = new AudioContext();
   }
-  const decoded = await state.playbackCtx.decodeAudioData(arrayBuffer.slice(0));
+  const context = state.playbackCtx;
+  const decoded = await context.decodeAudioData(arrayBuffer.slice(0));
+  if (state.ws !== socket) return;
   return new Promise((resolve) => {
-    const source = state.playbackCtx.createBufferSource();
+    const source = context.createBufferSource();
     source.buffer = decoded;
-    source.connect(state.playbackCtx.destination);
+    source.connect(context.destination);
     source.onended = () => {
-      state.currentSource = null;
+      if (state.currentSource === source) state.currentSource = null;
       resolve();
     };
     state.currentSource = source;
@@ -236,62 +485,112 @@ async function scheduleAudio(arrayBuffer, text) {
   });
 }
 
-async function drainAudioQueue() {
+async function drainAudioQueue(socket) {
   if (state.queueRunning) return;
   state.queueRunning = true;
   els.voice.classList.add("speaking");
 
-  while (state.audioQueue.length) {
+  while (state.ws === socket && state.audioQueue.length) {
     const item = state.audioQueue.shift();
     try {
-      await scheduleAudio(item.buffer, item.text);
+      await scheduleAudio(item.buffer, item.text, socket);
     } catch (error) {
-      setConnection(`Playback error: ${error.message}`);
+      if (state.ws === socket) setConnection(`Playback error: ${error.message}`);
     }
   }
 
+  if (state.ws !== socket) return;
   state.queueRunning = false;
   els.voice.classList.remove("speaking");
-  if (state.allChunksSent) {
-    try { state.playbackCtx?.close(); } catch {}
-    state.playbackCtx = null;
-    state.allChunksSent = false;
+  finishPlayback(socket);
+}
+
+function finishPlayback(socket) {
+  if (!state.allChunksSent || state.queueRunning || state.audioQueue.length) return;
+  state.playbackCtx?.close().catch(() => {});
+  state.playbackCtx = null;
+  state.allChunksSent = false;
+  if (state.audioFallbackText && state.liveAssistantMessage) {
+    updateMessage(state.liveAssistantMessage, state.audioFallbackText);
+    setConnection("Speech output was unavailable. The full reply is in the chat.");
+  } else {
     setConnection("Ready");
-    if (state.ws?.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ type: "tts_playback_done" }));
-    }
+  }
+  state.audioFallbackText = "";
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: "tts_playback_done" }));
   }
 }
 
 async function connectVoice() {
-  await ensureConversation();
   if (!navigator.mediaDevices) {
     setConnection("Microphone is unavailable in this browser context");
     return;
   }
+  const navigation = state.navigation;
+  const attempt = ++state.voiceAttempt;
+  const key = state.apiKey;
+  const baseUrl = state.baseUrl;
+  state.connecting = true;
+  updateControls();
+  setConnection("Connecting microphone");
+  try {
+    const conversationId = await ensureConversation(navigation);
+    if (!conversationId || attempt !== state.voiceAttempt) return;
+    const mic = await setupMic();
+    if (attempt !== state.voiceAttempt) {
+      releaseMic(mic.stream, mic.ctx);
+      return;
+    }
+    state.stream = mic.stream;
+    state.micCtx = mic.ctx;
+    const url = new URL(`/ws/conversations/${conversationId}/voice`, window.location.href);
+    url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    state.ws = socket;
+    configureVoiceSocket(socket, key, baseUrl, state.accessToken);
+  } catch (error) {
+    if (attempt === state.voiceAttempt) disconnectVoice(error.message);
+  }
+}
 
-  const mic = await setupMic();
-  state.stream = mic.stream;
-  state.micCtx = mic.ctx;
-  state.ws = new WebSocket(`ws://localhost:8000/ws/conversations/${state.activeConversationId}/voice`);
-  state.ws.binaryType = "arraybuffer";
-
-  state.ws.onopen = () => {
-    els.voice.classList.add("connected");
-    setConnection("Connected");
-    startMicStream();
+function configureVoiceSocket(socket, key, baseUrl, accessToken) {
+  let errorMessage = "";
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => {
+    if (state.ws === socket) {
+      socket.send(JSON.stringify({
+        type: "model_key", key, base_url: baseUrl, access_token: accessToken,
+      }));
+    }
+    key = "";
+    accessToken = "";
   };
-
-  state.ws.onmessage = async (event) => {
+  socket.onmessage = async (event) => {
+    if (state.ws !== socket) return;
     if (event.data instanceof ArrayBuffer) {
       state.audioQueue.push({ buffer: event.data, text: state.pendingText });
       state.pendingText = null;
-      drainAudioQueue();
+      drainAudioQueue(socket);
       return;
     }
 
     const msg = JSON.parse(event.data);
-    if (msg.type === "config") setConnection("Connected");
+    if (msg.type === "sign_in_required") {
+      requestSignIn("Sign in to continue.");
+      return;
+    }
+    if (msg.type === "config") {
+      try {
+        startMicStream(socket);
+        state.connecting = false;
+        updateControls();
+        els.voice.classList.add("connected");
+        setConnection("Connected");
+      } catch (error) {
+        disconnectVoice(error.message);
+      }
+    }
     if (msg.type === "vad" && msg.event === "speech_started") {
       els.voice.classList.add("speaking");
       resetLiveMessages();
@@ -336,77 +635,222 @@ async function connectVoice() {
       }
       state.currentUserText = "";
       renderMessages();
-      await loadConversations();
+      await loadConversations().catch(() => {});
     }
     if (msg.type === "tts_stream_end") {
+      state.audioFallbackText = msg.audio_incomplete ? msg.text : "";
       state.allChunksSent = true;
-      if (!state.queueRunning && !state.audioQueue.length) {
-        state.ws.send(JSON.stringify({ type: "tts_playback_done" }));
-        setConnection("Ready");
-      }
+      finishPlayback(socket);
     }
-    if (msg.type === "error") setConnection(msg.message);
+    if (msg.type === "turn_error") {
+      state.messages = state.messages.filter(
+        (message) => message !== state.liveUserMessage && message !== state.liveAssistantMessage,
+      );
+      resetLiveMessages();
+      els.voice.classList.remove("speaking");
+      renderMessages();
+    }
+    if (msg.type === "error" || msg.type === "turn_error") {
+      errorMessage = msg.message;
+      setConnection(errorMessage);
+    }
   };
 
-  state.ws.onclose = () => {
-    els.voice.classList.remove("connected", "speaking");
-    setConnection("Disconnected");
+  socket.onclose = () => {
+    key = "";
+    accessToken = "";
+    if (state.ws === socket) disconnectVoice(errorMessage || "Disconnected");
   };
 }
 
-function disconnectVoice() {
-  state.ws?.close();
-  state.stream?.getTracks().forEach((track) => track.stop());
-  state.micCtx?.close();
+function disconnectVoice(message = "Disconnected") {
+  const socket = state.ws;
+  state.voiceAttempt += 1;
+  state.connecting = false;
   state.ws = null;
+  socket?.close();
+  releaseMic(state.stream, state.micCtx);
   state.stream = null;
   state.micCtx = null;
   stopPlayback();
   els.voice.classList.remove("connected", "speaking");
-  setConnection("Disconnected");
+  updateControls();
+  setConnection(message);
 }
 
+els.settingsLink.addEventListener("click", navigate);
+els.chatLink.addEventListener("click", navigate);
+window.addEventListener("popstate", () => {
+  const onLoginPage = ["/login", "/login/"].includes(window.location.pathname);
+  if (state.signedIn && onLoginPage) window.history.replaceState(null, "", "/");
+  if (!state.signedIn && !onLoginPage) window.history.replaceState(null, "", "/login");
+  showPage(true);
+});
+
+els.loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (els.signIn.disabled || !state.authConfig) return;
+  els.signIn.disabled = true;
+  els.loginStatus.textContent = "Signing in…";
+  const { url, publishable_key: publishableKey } = state.authConfig;
+  try {
+    const response = await fetch(`${url}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json", apikey: publishableKey },
+      body: JSON.stringify({
+        email: els.loginEmail.value.trim(), password: els.loginPassword.value,
+      }),
+    });
+    els.loginPassword.value = "";
+    const session = await response.json().catch(() => ({}));
+    if (!response.ok || typeof session.access_token !== "string") {
+      throw new Error(response.status === 429
+        ? "Too many sign-in attempts. Try again shortly."
+        : "Sign-in failed. Check the email and password you received.");
+    }
+    setAccessToken(session.access_token);
+    await openSession();
+  } catch (error) {
+    els.loginStatus.textContent = error.message;
+  } finally {
+    els.loginPassword.value = "";
+    els.signIn.disabled = false;
+  }
+});
+els.signOut.addEventListener("click", () => {
+  const token = state.accessToken;
+  const { url, publishable_key: publishableKey } = state.authConfig;
+  requestSignIn("Signed out.", "/");
+  fetch(`${url}/auth/v1/logout?scope=local`, {
+    method: "POST",
+    redirect: "error",
+    headers: { Authorization: `Bearer ${token}`, apikey: publishableKey },
+  }).catch(() => {});
+});
+els.baseUrl.addEventListener("input", () => {
+  els.settingsStatus.textContent = "";
+  updateSettingsHelp();
+});
+els.keyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (els.saveSettings.disabled) return;
+  const baseUrl = normalizeBaseUrl(els.baseUrl.value);
+  if (!state.modelEndpoints.has(baseUrl)) {
+    els.settingsStatus.textContent = "Choose an OpenAI base URL supported by this Rehearse server.";
+    els.baseUrl.focus();
+    return;
+  }
+  const key = els.keyInput.value.trim() || (baseUrl === state.baseUrl ? state.apiKey : "");
+  if (!/^[!-~]{1,4096}$/.test(key)) {
+    els.settingsStatus.textContent = "Enter an API key for this endpoint.";
+    els.keyInput.focus();
+    return;
+  }
+  state.baseUrl = baseUrl;
+  state.apiKey = key;
+  els.baseUrl.value = baseUrl;
+  els.keyInput.value = "";
+  disconnectVoice("Ready");
+  updateSettingsHelp();
+  els.settingsStatus.textContent = "Connection settings saved for this tab.";
+});
+els.clearKey.addEventListener("click", () => {
+  state.apiKey = "";
+  els.keyInput.value = "";
+  disconnectVoice("Add a model key in Settings");
+  updateSettingsHelp();
+  els.settingsStatus.textContent = "API key cleared.";
+  els.keyInput.focus();
+});
 els.newConversation.addEventListener("click", startDraftConversation);
 els.search.addEventListener("input", renderConversationList);
-els.list.addEventListener("click", (event) => {
-  const item = event.target.closest(".conversation-item");
-  if (item) loadConversation(item.dataset.id);
-});
 els.voice.addEventListener("click", () => {
-  if (state.ws?.readyState === WebSocket.OPEN) disconnectVoice();
-  else connectVoice().catch((error) => setConnection(error.message));
+  if (state.ws || state.connecting) disconnectVoice();
+  else if (!els.voice.disabled) connectVoice();
 });
 els.composer.addEventListener("submit", (event) => {
   event.preventDefault();
   const content = els.input.value.trim();
-  if (content) sendTextMessage(content).catch((error) => setConnection(error.message));
+  if (content) sendTextMessage(content);
 });
-els.title.addEventListener("change", async () => {
-  if (!state.activeConversationId) return;
-  await api(`/api/conversations/${state.activeConversationId}?user_id=${USER_ID}`, {
-    method: "PATCH",
-    body: JSON.stringify({ title: els.title.value.trim() || "New conversation" }),
-  });
-  await loadConversations();
+els.cancelRename.addEventListener("click", () => els.renameDialog.close());
+els.renameDialog.addEventListener("cancel", (event) => {
+  if (els.saveRename.disabled) event.preventDefault();
 });
-els.archive.addEventListener("click", async () => {
-  if (!state.activeConversationId) return;
-  disconnectVoice();
-  await api(`/api/conversations/${state.activeConversationId}?user_id=${USER_ID}`, {
-    method: "PATCH",
-    body: JSON.stringify({ archived: true }),
-  });
-  state.activeConversationId = null;
-  state.messages = [];
-  resetLiveMessages();
-  els.title.value = "New conversation";
-  await loadConversations();
-  renderMessages();
+els.renameForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const conversationId = els.renameForm.dataset.id;
+  if (!conversationId || els.saveRename.disabled) return;
+  const title = els.renameInput.value.trim();
+  if (!title) {
+    els.renameStatus.textContent = "Enter a conversation title.";
+    els.renameInput.focus();
+    return;
+  }
+  els.renameInput.disabled = els.saveRename.disabled = els.cancelRename.disabled = true;
+  try {
+    const updated = await api(`/api/conversations/${conversationId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    });
+    const conversation = state.conversations.find((item) => item.id === conversationId);
+    if (conversation) conversation.title = updated.title;
+    if (els.renameDialog.open) els.renameDialog.close();
+    renderConversationList();
+    await loadConversations().catch(() => {});
+  } catch (error) {
+    els.renameStatus.textContent = error.message;
+  } finally {
+    els.renameInput.disabled = els.saveRename.disabled = els.cancelRename.disabled = false;
+  }
 });
 
-loadConversations()
-  .then(() => {
-    if (state.conversations[0]) return loadConversation(state.conversations[0].id);
-    startDraftConversation();
-  })
-  .catch((error) => setConnection(error.message));
+async function openSession() {
+  const { base_url: baseUrl, endpoints } = await api("/api/session");
+  if (!baseUrl || !endpoints) throw new Error("Restart Rehearse to load the new model settings.");
+  state.baseUrl = baseUrl;
+  state.modelEndpoints = new Map(Object.entries(endpoints));
+  for (const [url, model] of state.modelEndpoints) {
+    const option = document.createElement("option");
+    option.value = url;
+    option.label = model;
+    els.modelEndpoints.append(option);
+  }
+  await loadConversations();
+  if (state.conversations[0]) await loadConversation(state.conversations[0].id);
+  else startDraftConversation();
+  state.signedIn = state.ready = true;
+  els.loginStatus.textContent = "";
+  if (["/login", "/login/"].includes(window.location.pathname)) {
+    window.history.replaceState(null, "", state.returnAfterLogin);
+  }
+  showPage(true);
+  els.baseUrl.value = state.baseUrl;
+  updateSettingsHelp();
+  updateControls();
+}
+
+async function initialize() {
+  state.authConfig = await api("/api/auth-config");
+  state.accessToken = savedAccessToken();
+  if (state.accessToken) await openSession();
+  else requestSignIn();
+}
+
+showPage();
+initialize().catch((error) => {
+  const { hostname, port, protocol, origin } = window.location;
+  const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  // The previous local setup served the page from a static server on port 8080.
+  if (error.status === 404 && localHost && port === "8080" && protocol === "http:") {
+    const appUrl = new URL(origin);
+    appUrl.port = "8000";
+    window.location.replace(appUrl.href);
+    return;
+  }
+  els.loginStatus.textContent = error.status === 404
+    ? "Restart Rehearse to load Supabase sign-in."
+    : error.message;
+  els.signIn.disabled = !state.authConfig;
+});

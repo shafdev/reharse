@@ -1,18 +1,26 @@
 import logging
+from contextlib import aclosing
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, StringConstraints
 
 from .. import db
+from ..providers.llm.openai import OpenAILLMProvider, model_error
+from .browser_session import require_model_key, resolve_model_endpoint
+from .supabase_auth import require_account_owner
+from .ws_test import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
+AccountOwner = Annotated[str, Depends(require_account_owner)]
+ModelKey = Annotated[str, Depends(require_model_key)]
 
 
 class ConversationCreate(BaseModel):
     title: str = "New conversation"
-    user_id: str = "local"
 
 
 class ConversationUpdate(BaseModel):
@@ -21,38 +29,37 @@ class ConversationUpdate(BaseModel):
 
 
 class ChatMessageCreate(BaseModel):
-    content: str = Field(min_length=1)
-    user_id: str = "local"
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 @router.get("")
-async def list_conversations(user_id: str = Query(default="local")) -> list[dict]:
-    return await db.list_conversations(user_id=user_id)
+async def list_conversations(owner: AccountOwner) -> list[dict]:
+    return await db.list_conversations(user_id=owner)
 
 
 @router.post("")
-async def create_conversation(payload: ConversationCreate) -> dict:
-    return await db.create_conversation(user_id=payload.user_id, title=payload.title)
+async def create_conversation(payload: ConversationCreate, owner: AccountOwner) -> dict:
+    return await db.create_conversation(user_id=owner, title=payload.title)
 
 
 @router.get("/{conversation_id}")
-async def get_conversation(conversation_id: str, user_id: str = Query(default="local")) -> dict:
-    conversation = await db.get_conversation(conversation_id, user_id=user_id)
+async def get_conversation(conversation_id: UUID, owner: AccountOwner) -> dict:
+    conversation = await db.get_conversation(str(conversation_id), user_id=owner)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    conversation["messages"] = await db.get_messages(conversation_id)
+    conversation["messages"] = await db.get_messages(str(conversation_id), user_id=owner)
     return conversation
 
 
 @router.patch("/{conversation_id}")
 async def update_conversation(
-    conversation_id: str,
+    conversation_id: UUID,
     payload: ConversationUpdate,
-    user_id: str = Query(default="local"),
+    owner: AccountOwner,
 ) -> dict:
     conversation = await db.update_conversation(
-        conversation_id,
-        user_id=user_id,
+        str(conversation_id),
+        user_id=owner,
         title=payload.title,
         archived=payload.archived,
     )
@@ -62,18 +69,19 @@ async def update_conversation(
 
 
 @router.post("/{conversation_id}/messages")
-async def send_chat_message(conversation_id: str, payload: ChatMessageCreate) -> dict:
-    conversation = await db.get_conversation(conversation_id, user_id=payload.user_id)
+async def send_chat_message(
+    conversation_id: UUID,
+    payload: ChatMessageCreate,
+    owner: AccountOwner,
+    model_key: ModelKey,
+    base_url: Annotated[str | None, Header(alias="X-OpenAI-Base-URL")] = None,
+) -> dict:
+    endpoint, model = resolve_model_endpoint(base_url)
+    conversation = await db.get_conversation(str(conversation_id), user_id=owner)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    from ..api.ws_test import SYSTEM_PROMPT
-    from ..providers.llm.openai import OpenAILLMProvider
-
-    user_message = await db.add_message(conversation_id, "user", payload.content)
-    await db.maybe_set_generated_title(conversation_id, payload.content)
-
-    stored_messages = await db.get_messages(conversation_id)
+    stored_messages = await db.get_messages(str(conversation_id), user_id=owner)
     llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     llm_messages.extend(
         {"role": message["role"], "content": message["content"]}
@@ -81,19 +89,23 @@ async def send_chat_message(conversation_id: str, payload: ChatMessageCreate) ->
         if message["role"] in {"user", "assistant"}
     )
 
-    llm = OpenAILLMProvider()
-    response_parts: list[str] = []
+    llm_messages.append({"role": "user", "content": payload.content})
     try:
-        async for token in llm.stream_chat(llm_messages):
-            response_parts.append(token)
+        async with aclosing(
+            OpenAILLMProvider(api_key=model_key, base_url=endpoint, model=model)
+        ) as llm:
+            assistant_text = "".join([token async for token in llm.stream_chat(llm_messages)])
     except Exception as exc:
-        logger.exception("LLM chat response failed")
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    assistant_text = "".join(response_parts)
-    assistant_message = await db.add_message(conversation_id, "assistant", assistant_text)
+        logger.warning("LLM chat request failed (%s)", type(exc).__name__)
+        status, message = model_error(exc)
+        raise HTTPException(status, message) from None
+    if not assistant_text.strip():
+        raise HTTPException(502, "The model returned an empty reply. Try again.")
+    messages = await db.add_turn(str(conversation_id), owner, payload.content, assistant_text)
+    if messages is None:
+        raise HTTPException(404, "Conversation not found")
 
     return {
-        "conversation": await db.get_conversation(conversation_id, user_id=payload.user_id),
-        "messages": [user_message, assistant_message],
+        "conversation": await db.get_conversation(str(conversation_id), user_id=owner),
+        "messages": messages,
     }

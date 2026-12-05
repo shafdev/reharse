@@ -65,6 +65,7 @@ async def create_conversation(user_id: str = "local", title: str = "New conversa
 
 
 async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
+    # Earlier Supabase conversations include a browser hash after the account ID.
     rows = await pool().fetch(
         """
         SELECT
@@ -83,7 +84,7 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
             ) AS preview
         FROM conversations c
         WHERE
-            c.user_id = $1
+            (c.user_id = $1 OR starts_with(c.user_id, $1 || ':'))
             AND c.archived_at IS NULL
             AND EXISTS (
                 SELECT 1
@@ -102,7 +103,8 @@ async def get_conversation(conversation_id: str, user_id: str = "local") -> dict
         """
         SELECT id, user_id, title, created_at, updated_at, archived_at
         FROM conversations
-        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL
+        WHERE id = $1 AND archived_at IS NULL
+          AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
         """,
         UUID(conversation_id),
         user_id,
@@ -128,7 +130,8 @@ async def update_conversation(
                 ELSE NULL
             END,
             updated_at = NOW()
-        WHERE id = $1 AND user_id = $2
+        WHERE id = $1
+          AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
         RETURNING id, user_id, title, created_at, updated_at, archived_at
         """,
         UUID(conversation_id),
@@ -139,52 +142,67 @@ async def update_conversation(
     return _row_to_dict(row) if row else None
 
 
-async def get_messages(conversation_id: str) -> list[dict[str, Any]]:
+async def get_messages(conversation_id: str, *, user_id: str) -> list[dict[str, Any]]:
     rows = await pool().fetch(
         """
-        SELECT id, conversation_id, role, content, sequence, created_at
-        FROM messages
-        WHERE conversation_id = $1
-        ORDER BY sequence ASC
+        SELECT m.id, m.conversation_id, m.role, m.content, m.sequence, m.created_at
+        FROM messages AS m
+        JOIN conversations AS c ON c.id = m.conversation_id
+        WHERE c.id = $1 AND c.archived_at IS NULL
+          AND (c.user_id = $2 OR starts_with(c.user_id, $2 || ':'))
+        ORDER BY m.sequence ASC
         """,
         UUID(conversation_id),
+        user_id,
     )
     return [_row_to_dict(row) for row in rows]
 
 
-async def add_message(conversation_id: str, role: str, content: str) -> dict[str, Any]:
+async def add_turn(
+    conversation_id: str, user_id: str, user_text: str, assistant_text: str
+) -> list[dict[str, Any]] | None:
+    conversation_uuid = UUID(conversation_id)
+    title = user_text.strip().splitlines()[0][:60]
     async with pool().acquire() as conn:
         async with conn.transaction():
+            owned_conversation = await conn.fetchval(
+                """
+                SELECT id FROM conversations
+                WHERE id = $1 AND archived_at IS NULL
+                  AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
+                FOR UPDATE
+                """,
+                conversation_uuid,
+                user_id,
+            )
+            if owned_conversation is None:
+                return None
             sequence = await conn.fetchval(
                 "SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages WHERE conversation_id = $1",
-                UUID(conversation_id),
+                conversation_uuid,
             )
-            row = await conn.fetchrow(
+            rows = await conn.fetch(
                 """
-                INSERT INTO messages (conversation_id, role, content, sequence)
-                VALUES ($1, $2, $3, $4)
-                RETURNING id, conversation_id, role, content, sequence, created_at
+                WITH saved AS (
+                    INSERT INTO messages (conversation_id, role, content, sequence)
+                    VALUES ($1, 'user', $2, $4), ($1, 'assistant', $3, $4 + 1)
+                    RETURNING id, conversation_id, role, content, sequence, created_at
+                )
+                SELECT * FROM saved ORDER BY sequence
                 """,
-                UUID(conversation_id),
-                role,
-                content,
+                conversation_uuid,
+                user_text,
+                assistant_text,
                 sequence,
             )
             await conn.execute(
-                "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
-                UUID(conversation_id),
+                """
+                UPDATE conversations
+                SET title = CASE WHEN title = 'New conversation' THEN $2 ELSE title END,
+                    updated_at = NOW()
+                WHERE id = $1
+                """,
+                conversation_uuid,
+                title,
             )
-    return _row_to_dict(row)
-
-
-async def maybe_set_generated_title(conversation_id: str, user_text: str) -> None:
-    title = user_text.strip().splitlines()[0][:60] or "New conversation"
-    await pool().execute(
-        """
-        UPDATE conversations
-        SET title = $2, updated_at = NOW()
-        WHERE id = $1 AND title = 'New conversation'
-        """,
-        UUID(conversation_id),
-        title,
-    )
+    return [_row_to_dict(row) for row in rows]

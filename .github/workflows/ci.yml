@@ -1,0 +1,40 @@
+name: Rehearse CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        run: |
+          curl -fsSL https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rehearse and its test tools
+        run: |
+          uv venv --python 3.11 .venv
+          uv pip install --python .venv/bin/python --torch-backend cpu '.[dev]'
+
+      - name: Check PyTorch compatibility with Silero
+        run: |
+          .venv/bin/python - <<'PY'
+          import torch
+          if not callable(getattr(torch.jit, "load", None)):
+              raise SystemExit(f"Silero needs torch.jit.load, missing in torch {torch.__version__}")
+          PY
+
+      - name: Run automated tests
+        run: .venv/bin/python -m pytest -q -m "not integration"

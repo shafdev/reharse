@@ -23,7 +23,8 @@ dependencies = [
     "openai>=1.30.0",
     "tenacity>=8.2.0",
     # Voice Activity Detection (Silero VAD via torch)
-    "torch>=2.2.0",
+    "packaging",
+    "torch>=2.2.0,<2.16",  # Silero loads a TorchScript model with torch.jit.load.
     "torchaudio>=2.2.0",
     "numpy>=1.26.0",
     # HTTP client

@@ -1,0 +1,61 @@
+name: Deploy Rehearse
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: rehearse-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+
+    steps:
+      - name: Verify CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          result=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+
+          if [[ "$result" != "success" ]]; then
+            echo "CI has not passed for $GITHUB_SHA. Check the main branch CI run."
+            exit 1
+          fi
+
+      - name: Deploy the tested commit over SSH
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+          VM_HOST: ${{ vars.VM_HOST }}
+          VM_USER: ${{ vars.VM_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key_dir=$(mktemp -d)
+          trap 'rm -rf "$key_dir"' EXIT
+
+          printf '%s\n' "$VM_SSH_KEY" > "$key_dir/key"
+          printf '%s\n' "$VM_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          unset VM_SSH_KEY
+
+          ssh -i "$key_dir/key" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -o ConnectTimeout=10 \
+            "$VM_USER@$VM_HOST" "deploy $GITHUB_SHA"
+
+      - name: Check the public site
+        run: curl -fsS --max-time 15 https://rehearsevoice.in/health

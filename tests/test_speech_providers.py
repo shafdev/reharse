@@ -1,6 +1,7 @@
 import asyncio
 import json
 from base64 import b64encode
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -32,6 +33,39 @@ async def test_speech_providers_can_be_selected_independently(monkeypatch, stt_c
         assert tts.name.startswith("ElevenLabs" if tts_choice == "elevenlabs" else "Google Cloud")
     finally:
         await tts.aclose()
+
+
+def test_google_groups_consecutive_interims_and_allows_revisions():
+    speech = google_recognition.speech
+
+    def part(text, final=False):
+        return speech.StreamingRecognitionResult(
+            alternatives=[speech.SpeechRecognitionAlternative(transcript=text)], is_final=final,
+        )
+
+    client = Mock()
+    client.streaming_recognize.return_value = [
+        speech.StreamingRecognizeResponse(results=results)
+        for results in [
+            [part("I deployed the app")],
+            [part("I deployed the app"), part(" on GPS")],
+            [part("I deployed"), part(" the app on GCP")],
+            [part("I deployed the app", final=True), part(" on"), part(" GCP")],
+            [part(" on GCP.", final=True)],
+        ]
+    ]
+    session = google_recognition.StreamingSession(client, speech.StreamingRecognitionConfig())
+    session._run()
+
+    assert session.poll() == [
+        {"text": "I deployed the app", "is_final": False},
+        {"text": "I deployed the app on GPS", "is_final": False},
+        {"text": "I deployed the app on GCP", "is_final": False},
+        {"text": "I deployed the app", "is_final": True},
+        {"text": "on GCP", "is_final": False},
+        {"text": "on GCP.", "is_final": True},
+        None,
+    ]
 
 
 def test_missing_elevenlabs_configuration_is_reported():

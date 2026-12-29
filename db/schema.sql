@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_sequence
     ON messages (conversation_id, sequence);
+
+CREATE TABLE IF NOT EXISTS model_credentials (
+    user_id TEXT PRIMARY KEY,
+    credential_id UUID NOT NULL,
+    base_url TEXT NOT NULL,
+    encrypted_key BYTEA NOT NULL
+);

@@ -187,12 +187,21 @@ class StreamingSession:
             for response in self._client.streaming_recognize(
                 self._config, requests(), timeout=get_settings().max_answer_duration_seconds + 20,
             ):
+                # Google splits a single draft into consecutive parts by stability.
+                # The next response revises that draft, so only join within this response.
+                interim_parts = []
                 for result in response.results:
-                    if result.alternatives:
-                        self._result_q.put({
-                            "text": result.alternatives[0].transcript,
-                            "is_final": result.is_final,
-                        })
+                    if not result.alternatives:
+                        continue
+                    text = result.alternatives[0].transcript.strip()
+                    if not text:
+                        continue
+                    if result.is_final:
+                        self._result_q.put({"text": text, "is_final": True})
+                    else:
+                        interim_parts.append(text)
+                if interim_parts:
+                    self._result_q.put({"text": " ".join(interim_parts), "is_final": False})
         except Exception as e:
             logger.warning("Google speech recognition failed (%s)", type(e).__name__)
             self._result_q.put({"error": "Google speech recognition failed. Try speaking again."})

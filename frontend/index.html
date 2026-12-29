@@ -4,19 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rehearse</title>
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <meta name="theme-color" content="#0f1020">
+  <link rel="stylesheet" href="/styles.css?v=10">
 </head>
 <body class="login-open">
   <main class="login-page" id="login-page" aria-labelledby="login-title">
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M7 6v12M12 2v20M17 5v14M22 9v6"/></svg>Rehearse</div>
     <header class="settings-header">
-      <h1 id="login-title">Sign in to Rehearse</h1>
+      <h1 id="login-title">Sign in</h1>
+      <p class="subtle">Use the credentials you received to access the demo.</p>
     </header>
     <form id="login-form" class="model-key-form" method="post">
       <label for="login-email">Email</label>
       <input id="login-email" type="email" autocomplete="username" required>
       <label for="login-password">Password</label>
       <input id="login-password" type="password" autocomplete="current-password" required>
-      <p class="subtle">Use the credentials you received to access the demo.</p>
       <div class="settings-actions">
         <button id="sign-in" class="settings-button primary" type="submit" disabled>Sign in</button>
       </div>
@@ -24,9 +26,15 @@
     </form>
   </main>
 
-  <aside class="history" id="chat-history" hidden>
+  <aside class="history" id="chat-history" aria-label="Conversation history" hidden>
     <div class="history-top">
-      <h1>Rehearse</h1>
+      <button id="history-toggle" class="icon-button" type="button" aria-controls="history-body"
+        aria-label="Toggle conversation history" aria-expanded="false" title="Toggle conversation history">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+      </button>
+      <span class="brand">Rehearse</span>
+    </div>
+    <div class="history-tools">
       <a id="settings-link" class="icon-button" href="/settings" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M9.7 3 9 5.6l-1.5.9L4.9 6l-2.1 3.6L4.7 11v2l-1.9 1.4L4.9 18l2.6-.5 1.5.9.7 2.6h4.6l.7-2.6 1.5-.9 2.6.5 2.1-3.6-1.9-1.4v-2l1.9-1.4L19.1 6l-2.6.5-1.5-.9-.7-2.6Z"/>
@@ -37,38 +45,89 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
     </div>
-    <input id="history-search" class="search" type="search" placeholder="Search conversations">
-    <ul id="conversation-list" class="conversation-list" aria-label="Conversations"></ul>
+    <div id="history-body" hidden>
+      <label class="search-box">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM16 16l5 5"/></svg>
+        <input id="history-search" class="search" type="search" aria-label="Search conversations"
+          placeholder="Search conversations">
+      </label>
+      <h2>Conversations</h2>
+      <ul id="conversation-list" class="conversation-list" aria-label="Conversations"></ul>
+      <p id="history-empty" class="subtle" hidden></p>
+    </div>
   </aside>
 
-  <main class="workspace" id="chat-page" aria-label="Chat" hidden>
-    <section id="messages" class="messages" aria-live="polite"></section>
+  <div id="history-shade" hidden></div>
+  <main class="workspace" id="chat-page" aria-label="Interview practice" hidden>
+    <header class="session-line">
+      <button type="button" class="icon-button mobile-menu" aria-label="Open conversation history"
+        aria-controls="chat-history" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+      <h1 id="session-name" tabindex="-1">New conversation</h1>
+      <a href="#transcript-title" id="transcript-link">Transcript ↓</a>
+    </header>
+    <div class="interview-grid">
+      <div class="current-turn">
+        <section class="panel prompt" aria-labelledby="prompt-title">
+          <h2 id="prompt-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M7 6v12M12 2v20M17 5v14M22 9v6"/></svg>AI interviewer</h2>
+          <button id="prompt-latest" class="settings-button" type="button" aria-controls="prompt-text" hidden>Latest ↓</button>
+          <div id="prompt-text" tabindex="0" role="region" aria-labelledby="prompt-title" aria-live="polite"><span id="prompt-earlier"></span><span id="prompt-newest"></span></div>
+        </section>
 
-    <form id="composer" class="composer">
-      <div id="connection-state" class="subtle composer-status" role="status">Opening Rehearse</div>
-      <div class="composer-controls">
-        <button id="voice-toggle" class="voice-button" type="button" title="Connect microphone" aria-label="Connect microphone" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
-        </button>
-        <textarea id="message-input" rows="1" placeholder="Type a reply or use the mic" aria-label="Message"></textarea>
-        <button id="send-message" class="send-button" type="submit" title="Send message" aria-label="Send message" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-        </button>
+        <form id="composer" class="panel composer">
+          <div class="answer-heading">
+            <h2 id="answer-title">Your answer</h2>
+            <div id="connection-state" class="subtle composer-status" role="status">Opening Rehearse</div>
+          </div>
+          <p id="answer-preview"></p>
+          <div class="typed-answer" id="typed-answer" hidden>
+            <textarea id="message-input" rows="4" aria-describedby="send-help" placeholder="Type your answer…" aria-label="Type your answer"></textarea>
+            <span id="send-help" hidden>Enter sends your answer. Shift and Enter start a new line.</span>
+            <button id="send-message" class="send-button primary" type="submit" aria-label="Send answer" title="Send answer" hidden disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+            </button>
+          </div>
+          <div class="composer-controls">
+            <button id="voice-toggle" class="voice-button" type="button" title="Connect microphone" aria-label="Connect microphone" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/><path class="mic-slash" d="M3 3l18 18"/></svg>
+            </button>
+            <button id="pause-voice" class="voice-button" type="button" aria-label="Pause interview" title="Pause interview" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path id="pause-icon" d="M8 5v14M16 5v14"/></svg>
+            </button>
+            <button id="toggle-typing" class="voice-button" type="button" aria-controls="typed-answer" aria-expanded="false" aria-label="Type instead" title="Type instead">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15.5h8"/></svg>
+              <svg class="return-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
+            </button>
+          </div>
+        </form>
       </div>
-    </form>
+
+      <section class="panel transcript" aria-labelledby="transcript-title">
+        <h2 id="transcript-title" tabindex="-1">Live transcript</h2>
+        <div id="messages" class="messages" role="log" tabindex="0" aria-label="Conversation transcript" hidden>
+          <div id="transcript-entries"></div>
+        </div>
+        <button id="transcript-latest" type="button" class="settings-button" hidden>Latest ↓</button>
+        <div class="empty" id="transcript-empty">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a3 3 0 0 1-3 3H9l-5 4v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3zM7 8h8M7 12h5"/></svg>
+          <p>Your conversation will appear here.</p>
+        </div>
+      </section>
+    </div>
   </main>
 
   <main class="settings-page" id="settings-page" aria-labelledby="settings-title" hidden>
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M7 6v12M12 2v20M17 5v14M22 9v6"/></svg>Rehearse</div>
     <header class="settings-header">
       <h1 id="settings-title" tabindex="-1">Settings</h1>
       <div class="settings-header-actions">
-        <a id="chat-link" class="settings-button" href="/">Back to chat</a>
+        <a id="chat-link" class="settings-button" href="/">Back to interview</a>
         <button id="sign-out" class="settings-button" type="button">Sign out</button>
       </div>
     </header>
 
     <form id="model-key-form" class="model-key-form" method="post">
-      <label for="model-base-url">OpenAI base URL</label>
+      <label for="model-base-url">OpenAI-compatible base URL</label>
       <input id="model-base-url" type="url" list="model-endpoints" autocomplete="off"
         spellcheck="false" aria-describedby="model-url-help" required disabled>
       <datalist id="model-endpoints"></datalist>
@@ -77,7 +136,7 @@
       <label for="model-key">API key</label>
       <input id="model-key" type="password" autocomplete="off" spellcheck="false"
         autocapitalize="off" maxlength="4096" aria-describedby="model-key-help" disabled>
-      <p id="model-key-help" class="subtle">Your key is kept in this tab.</p>
+      <p id="model-key-help" class="subtle">Your key is encrypted and saved to your account.</p>
 
       <div class="settings-actions">
         <button id="save-model-settings" class="settings-button primary" type="submit" disabled>
@@ -117,6 +176,6 @@
     </form>
   </dialog>
 
-  <script src="/app.js?v=8"></script>
+  <script type="module" src="/app.js?v=15"></script>
 </body>
 </html>

@@ -206,3 +206,32 @@ async def add_turn(
                 title,
             )
     return [_row_to_dict(row) for row in rows]
+
+
+async def get_model_credential(owner: str) -> dict[str, Any] | None:
+    row = await pool().fetchrow(
+        "SELECT credential_id, base_url, encrypted_key FROM model_credentials WHERE user_id = $1",
+        owner,
+    )
+    return _row_to_dict(row) if row else None
+
+
+async def save_model_credential(owner: str, base_url: str, encrypted_key: bytes) -> str:
+    # A new ID prevents stale tabs from silently using a replacement key.
+    credential_id = uuid4()
+    await pool().execute(
+        """
+        INSERT INTO model_credentials (user_id, credential_id, base_url, encrypted_key)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id) DO UPDATE SET
+            credential_id = EXCLUDED.credential_id,
+            base_url = EXCLUDED.base_url,
+            encrypted_key = EXCLUDED.encrypted_key
+        """,
+        owner, credential_id, base_url, encrypted_key,
+    )
+    return str(credential_id)
+
+
+async def delete_model_credential(owner: str) -> None:
+    await pool().execute("DELETE FROM model_credentials WHERE user_id = $1", owner)

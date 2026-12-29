@@ -8,7 +8,7 @@ from pydantic import BaseModel, StringConstraints
 
 from .. import db
 from ..providers.llm.openai import OpenAILLMProvider, model_error
-from .browser_session import require_model_key, resolve_model_endpoint
+from .browser_session import resolve_model_credentials
 from .supabase_auth import require_account_owner
 from .ws_test import SYSTEM_PROMPT
 
@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 AccountOwner = Annotated[str, Depends(require_account_owner)]
-ModelKey = Annotated[str, Depends(require_model_key)]
 
 
 class ConversationCreate(BaseModel):
@@ -73,10 +72,13 @@ async def send_chat_message(
     conversation_id: UUID,
     payload: ChatMessageCreate,
     owner: AccountOwner,
-    model_key: ModelKey,
+    credential_id: Annotated[str | None, Header(alias="X-Rehearse-Credential")] = None,
+    supplied_key: Annotated[str | None, Header(alias="X-OpenAI-API-Key")] = None,
     base_url: Annotated[str | None, Header(alias="X-OpenAI-Base-URL")] = None,
 ) -> dict:
-    endpoint, model = resolve_model_endpoint(base_url)
+    model_key, endpoint, model = await resolve_model_credentials(
+        owner, credential_id, supplied_key, base_url,
+    )
     conversation = await db.get_conversation(str(conversation_id), user_id=owner)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

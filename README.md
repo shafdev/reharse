@@ -11,6 +11,27 @@ Rehearse is a voice and text chat app for interview practice. FastAPI serves the
 
 Settings offers OpenAI, DeepSeek, and any additional endpoints configured by the server operator. Set `OPENAI_BASE_URL` and `OPENAI_MODEL` to choose the default. Add other OpenAI-compatible endpoints with `OPENAI_ENDPOINT_MODELS`, a JSON object mapping base URLs to model IDs. The server checks the selected URL before forwarding the key.
 
+## Set up an Ubuntu or Debian GCP VM
+
+After cloning the repository, run this on the VM as your regular SSH user with sudo access.
+
+```bash
+cd ~/rehearse
+./scripts/setup-vm.sh
+```
+
+The script installs uv and the Python dependencies, including CPU-only PyTorch. It starts the bundled PostgreSQL container when you use the default `DATABASE_URL`. Set a different `DATABASE_URL` in `.env` before running the script to use your own database.
+
+On the first run, enter the Supabase project URL and publishable key when prompted. Create your demo account in Supabase as described below. Google Cloud speech uses the VM's Application Default Credentials. If you select ElevenLabs in `.env`, the script prompts for any missing ElevenLabs credentials. Later runs reuse the saved settings and PostgreSQL data.
+
+Uvicorn runs in the foreground on the VM's loopback address. To open Rehearse on your computer, connect from a local terminal with port forwarding, then run the script in that session.
+
+```bash
+gcloud compute ssh VM_NAME --zone ZONE -- -L 8000:127.0.0.1:8000
+```
+
+Open [http://localhost:8000](http://localhost:8000) on your computer. For a shareable demo URL, follow the HTTPS deployment section below.
+
 ## Set up invite-only access
 
 1. In your Supabase project, enable email/password sign-in and turn off **Allow new users to sign up** and **Allow anonymous sign-ins**.
@@ -21,11 +42,17 @@ Rehearse keeps the Supabase access token for the browser tab. After it expires, 
 
 ## Deploy the demo
 
-Run Uvicorn from the checkout behind an HTTPS endpoint that forwards WebSockets. Use `--host 0.0.0.0` and the port assigned by the host. Set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in the deployment environment. If a reverse proxy terminates TLS, preserve the public Host header and configure Uvicorn to trust the proxy’s forwarded scheme. The browser sends the key over HTTPS for text and WSS for voice. Local loopback URLs also work.
+Run Uvicorn from the checkout behind an HTTPS endpoint that forwards WebSockets. Use `--host 0.0.0.0` and the port assigned by the host. Set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in the deployment environment. If a reverse proxy terminates TLS, preserve the public Host header and configure Uvicorn to trust the proxy’s forwarded scheme. The browser sends the model key over HTTPS when saving Settings. Text and voice use the saved credential on the server. Local loopback URLs also work.
 
 Text chat starts with PostgreSQL and a visitor’s model API key. Voice calls use the deployer’s configured speech providers.
 
-Rehearse forwards the key to the selected model provider. The key is held in memory for the current tab and active requests or voice connection. A different endpoint requires entering its key. Visitors can clear or replace the key at any time. FastAPI derives the conversation owner from the verified Supabase account. Earlier conversations for that account remain available across browsers. Guest history created before Supabase sign-in needs an explicit ownership migration.
+### Saved model API keys
+
+**Save settings** stores one encrypted model API key and its selected base URL per verified Supabase account in PostgreSQL. Rehearse creates the table on startup. The key survives reloads, logouts and server restarts. Everyone with the same account can use, replace or clear its key. Give reviewers separate accounts to keep their keys and history separate. A different endpoint requires its own key and replaces the previous selection.
+
+The browser gets a credential ID and endpoint on sign-in. Only the backend decrypts the saved key for the selected provider. **Clear key** deletes the saved credential for future requests and disconnects voice in that tab. Existing voice sessions on other devices can continue until disconnected. Revoke a compromised key with the provider.
+
+For a single VM, the first save creates a private encryption key at `~/.local/share/rehearse/model-key.fernet` under the service user's home. Keep that file across deployments and back it up securely, separately from PostgreSQL. For multiple hosts or ephemeral containers, set the same `MODEL_KEY_ENCRYPTION_KEY` on each server before first use. Generate it once with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and store it in the deployment's secret manager. If moving from the file to a secret manager, use the existing file value. Losing or changing the encryption key makes existing credentials unreadable.
 
 ## Configure speech providers
 
@@ -40,4 +67,4 @@ ELEVENLABS_API_KEY=your_elevenlabs_api_key
 ELEVENLABS_VOICE_ID=your_elevenlabs_voice_id
 ```
 
-Use an ElevenLabs key with access to the selected speech APIs. The voice ID is required for ElevenLabs TTS. Defaults are `scribe_v2_realtime` for recognition and `eleven_flash_v2_5` for synthesis. Override them with `ELEVENLABS_STT_MODEL` and `ELEVENLABS_TTS_MODEL`. The browser continues to use the model API key from Settings for chat replies. [ElevenLabs realtime speech recognition](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) · [ElevenLabs speech synthesis](https://elevenlabs.io/docs/api-reference/text-to-speech/convert/)
+Use an ElevenLabs key with access to the selected speech APIs. The voice ID is required for ElevenLabs TTS. Defaults are `scribe_v2_realtime` for recognition and `eleven_flash_v2_5` for synthesis. Override them with `ELEVENLABS_STT_MODEL` and `ELEVENLABS_TTS_MODEL`. Rehearse uses the saved model API key from Settings for chat replies. [ElevenLabs realtime speech recognition](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) · [ElevenLabs speech synthesis](https://elevenlabs.io/docs/api-reference/text-to-speech/convert/)

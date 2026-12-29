@@ -6,7 +6,10 @@ import httpx
 import pytest
 from openai import AuthenticationError
 
-from app import db
+from fastapi import HTTPException
+
+from app import db, model_keys
+from app.config import Settings
 from app.api import browser_session, conversations, supabase_auth, ws_test
 from app.main import app
 from app.providers.llm import openai as openai_provider
@@ -17,6 +20,27 @@ from app.providers.tts import gcp as synthesis
 @pytest.fixture
 def demo(monkeypatch):
     records = {}
+    credentials = {}
+    settings_for_keys = Settings(_env_file=None, model_key_encryption_key=model_keys.Fernet.generate_key())
+    monkeypatch.setattr(model_keys, "get_settings", lambda: settings_for_keys)
+
+    async def save_key(owner, base_url, encrypted_key):
+        credential_id = str(uuid4())
+        credentials[owner] = {
+            "base_url": base_url, "credential_id": credential_id, "encrypted_key": encrypted_key,
+        }
+        return credential_id
+
+    async def read_key(owner):
+        return credentials.get(owner)
+
+    async def remove_key(owner):
+        credentials.pop(owner, None)
+
+    monkeypatch.setattr(db, "save_model_credential", save_key)
+    monkeypatch.setattr(db, "get_model_credential", read_key)
+    monkeypatch.setattr(db, "delete_model_credential", remove_key)
+
     keys = []
     closed = []
     connections = []
@@ -168,11 +192,18 @@ async def test_text_history_follows_its_account_across_browsers(demo):
         assert (await first.get(path)).json()["title"] == "Demo conversation"
 
 
-async def voice_request(conversation_id, key=None, origin="https://demo.test"):
+async def voice_request(conversation_id, key=None, origin="https://demo.test", *, pause=False):
     incoming = [{"type": "websocket.connect"}]
     if key is not None:
         incoming.append({"type": "websocket.receive", "text": json.dumps(key)})
         incoming.append({"type": "websocket.receive", "bytes": b"mock PCM"})
+        if pause:
+            incoming.extend([
+                {"type": "websocket.receive", "text": '{"type":"pause"}'},
+                {"type": "websocket.receive", "bytes": b"mock silence"},
+                {"type": "websocket.receive", "text": '{"type":"resume"}'},
+                {"type": "websocket.receive", "bytes": b"mock PCM"},
+            ])
         incoming.append({"type": "websocket.receive", "bytes": b"mock silence"})
     incoming.append({"type": "websocket.disconnect", "code": 1000})
     incoming = iter(incoming)
@@ -235,7 +266,11 @@ async def test_voice_uses_first_message_key_and_checks_origin_and_owner(demo, mo
                 return [{"is_final": True, "text": "message"}, None]
             if not self.sent_first:
                 self.sent_first = True
-                return [{"is_final": True, "text": "Spoken"}]
+                return [
+                    {"is_final": True, "text": "Spoken"},
+                    {"is_final": False, "text": "mess"},
+                    {"is_final": False, "text": "message"},
+                ]
             return []
 
         async def aclose(self):
@@ -291,12 +326,37 @@ async def test_voice_uses_first_message_key_and_checks_origin_and_owner(demo, mo
         events = await voice_request(conversation_id, credential)
         assert keys == closed == ["rejected-demo-key", "voice-demo-key"]
         assert connections[-1] == ("https://api.deepseek.com", "deepseek-flash")
+        updates = [json.loads(event["text"]) for event in events if "text" in event]
+        assert [msg["text"] for msg in updates if msg["type"] == "interim"] == ["Spoken message"]
         assert any(event.get("bytes") == b"mock MP3" for event in events)
         assert "voice-demo-key" not in str(events)
         history = await first.get(f"/api/conversations/{conversation_id}")
         assert [message["content"] for message in history.json()["messages"]] == [
             "Spoken message", "Reply to Spoken message.",
         ]
+
+        paused = await voice_request(conversation_id, credential, pause=True)
+        turns = [json.loads(event["text"]) for event in paused if "text" in event]
+        assert [event["text"] for event in turns if event["type"] == "transcript"] == [
+            "Spoken message Spoken message"
+        ]
+        assert [event["continuation"] for event in turns if event["type"] == "vad"
+                and event["event"] == "speech_started"] == [False, True]
+        assert next(event for event in turns if event["type"] == "voice_paused")
+
+        saved = await first.put("/api/model-settings", json={
+            "key": "saved-voice-key", "base_url": credential["base_url"],
+        })
+        saved_auth = {
+            "type": "model_key", "access_token": "reviewer-one",
+            "credential_id": saved.json()["credential_id"],
+        }
+        voice = await voice_request(conversation_id, saved_auth)
+        assert any(event.get("bytes") == b"mock MP3" for event in voice)
+        assert keys[-1] == "saved-voice-key"
+        assert "saved-voice-key" not in str(voice)
+        await first.delete("/api/model-settings")
+        assert (await voice_request(conversation_id, saved_auth))[-1]["type"] == "websocket.close"
 
 
 async def test_text_routes_to_the_selected_server_approved_endpoint(demo, monkeypatch):
@@ -376,3 +436,67 @@ async def test_openai_client_uses_supplied_connection_and_blocks_redirects(monke
         assert len(clients) == 1 and not clients[0].follow_redirects
     finally:
         await provider.aclose()
+
+
+async def test_saved_model_key_follows_only_its_account(demo):
+    keys, _, connections = demo
+    url = "https://api.deepseek.com"
+    secret = "test-credential-for-account-one"
+    async with (
+        browser() as first, browser() as reload, browser(token="reviewer-two") as other,
+        browser(token=None) as visitor,
+    ):
+        path = "/api/model-settings"
+        payload = {"base_url": url + "/", "key": secret}
+        assert (await visitor.put(path, json=payload)).status_code == 401
+        assert (await visitor.delete(path)).status_code == 401
+        assert (await first.put(path, json={**payload, "key": "bad key"})).status_code == 400
+        assert (await first.put(path, json={**payload, "base_url": "https://unlisted.test"})).status_code == 400
+        assert not (await first.get("/api/session")).json()["credential_id"]
+
+        saved = await first.put(path, json={**payload, "user_id": "forged"})
+        assert saved.status_code == 200 and secret not in saved.text
+        session = await reload.get("/api/session")
+        assert session.headers["cache-control"] == "no-store"
+        assert session.json()["base_url"] == url
+        assert session.json()["credential_id"] == saved.json()["credential_id"]
+        assert secret not in session.text
+        assert not (await other.get("/api/session")).json()["credential_id"]
+        headers = {"X-Rehearse-Credential": session.json()["credential_id"]}
+        conversation = await reload.post("/api/conversations", json={})
+        route = f"/api/conversations/{conversation.json()['id']}/messages"
+        assert (await other.post(route, json={"content": "Hi"}, headers=headers)).status_code == 409
+        wrong_url = {**headers, "X-OpenAI-Base-URL": "https://api.openai.com/v1"}
+        assert (await reload.post(route, json={"content": "Hi"}, headers=wrong_url)).status_code == 400
+        assert not keys
+        answer = await reload.post(route, json={"content": "Hi"}, headers=headers)
+        assert answer.status_code == 200 and secret not in answer.text
+        assert keys == [secret] and connections[-1][0] == url
+
+        await other.delete(path)
+        replaced = await first.put(path, json={**payload, "key": "replacement-key"})
+        assert replaced.json()["credential_id"] != headers["X-Rehearse-Credential"]
+        assert (await reload.post(route, json={"content": "Hi"}, headers=headers)).status_code == 409
+        assert (await first.delete(path)).status_code == 200
+        assert not (await reload.get("/api/session")).json()["credential_id"]
+        headers["X-Rehearse-Credential"] = replaced.json()["credential_id"]
+        assert (await reload.post(route, json={"content": "Hi"}, headers=headers)).status_code == 409
+
+
+def test_encrypted_key_survives_restart_and_rejects_substitution(monkeypatch, tmp_path):
+    monkeypatch.setattr(model_keys.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("MODEL_KEY_ENCRYPTION_KEY", "")
+    monkeypatch.setattr(model_keys, "get_settings", lambda: Settings(_env_file=None))
+    encrypted = model_keys.encrypt_model_key("one", "https://example.org", "demo-api-key")
+    assert b"demo-api-key" not in encrypted
+    assert model_keys.decrypt_model_key("one", "https://example.org", encrypted) == "demo-api-key"
+    key_file = tmp_path / ".local/share/rehearse/model-key.fernet"
+    assert key_file.stat().st_mode & 0o077 == 0
+    for owner, url in [("two", "https://example.org"), ("one", "https://other.org")]:
+        with pytest.raises(HTTPException) as exc:
+            model_keys.decrypt_model_key(owner, url, encrypted)
+        assert exc.value.status_code == 503
+    key_file.unlink()
+    with pytest.raises(HTTPException):
+        model_keys.decrypt_model_key("one", "https://example.org", encrypted)
+    assert not key_file.exists()

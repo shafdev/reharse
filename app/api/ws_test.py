@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import time
+import traceback
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
@@ -12,7 +13,7 @@ from ..providers.llm.openai import OpenAILLMProvider, model_error
 from ..providers.stt.base import STTSession
 from ..providers.vad.detector import VoiceActivityDetector
 from ..providers.voice import VoiceConfigurationError, make_voice_providers
-from .browser_session import parse_model_key, resolve_model_endpoint
+from .browser_session import resolve_model_credentials
 from .supabase_auth import account_owner, can_send_credentials, verify_account
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ def _strip_markdown(text: str) -> str:
     return text
 
 
-# The browser sends its key and endpoint first, then waits for config before sending PCM.
+# Authenticate and resolve the account credential before accepting microphone audio.
 # Playback completion reopens the microphone gate.
 @test_router.websocket("/ws/vad_gcp_tts")
 @test_router.websocket("/ws/conversations/{conversation_id}/voice")
@@ -87,11 +88,12 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
         return
     except (TimeoutError, KeyError, ValueError):
         credentials = None
-    key = None
+    supplied_key = credential_id = None
     base_url = None
     access_token = None
     if isinstance(credentials, dict) and credentials.get("type") == "model_key":
-        key = parse_model_key(credentials.get("key"))
+        supplied_key = credentials.get("key")
+        credential_id = credentials.get("credential_id")
         base_url = credentials.get("base_url")
         access_token = credentials.get("access_token")
     del credentials
@@ -103,13 +105,11 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
         await websocket.close(code=1008)
         return
     del access_token
-    if key is None:
-        await websocket.send_json({"type": "error", "message": "Enter your model API key."})
-        await websocket.close(code=1008)
-        return
-
     try:
-        endpoint, model = resolve_model_endpoint(base_url)
+        key, endpoint, model = await resolve_model_credentials(
+            owner, credential_id, supplied_key, base_url,
+        )
+        del supplied_key
     except HTTPException as exc:
         await websocket.send_json({"type": "error", "message": exc.detail})
         await websocket.close(code=1008)
@@ -138,9 +138,18 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
         await websocket.close(code=1011)
         return
     except Exception as exc:
+        failure = traceback.extract_tb(exc.__traceback__)[-1]
+        attribute = exc.name if isinstance(exc, AttributeError) else None
+        logger.error(
+            "Voice setup failed (%s) at %s:%d in %s; missing attribute: %s",
+            type(exc).__name__,
+            failure.filename,
+            failure.lineno,
+            failure.name,
+            attribute if attribute and attribute.isidentifier() else "unavailable",
+        )
         if tts is not None:
             await tts.aclose()
-        logger.error("Voice setup failed (%s)", type(exc).__name__)
         await websocket.send_json({
             "type": "error",
             "message": "Voice is unavailable. Try text chat or reconnect the microphone.",
@@ -151,6 +160,7 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
 
     session: STTSession | None = None
     segments: list[str] = []
+    paused = False
     speech_start = 0.0
     finalize_at: float | None = None
     tick_counter = 0
@@ -184,28 +194,39 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 break
 
             # ── JSON control messages sent by the browser ─────────────────────
-            # The only control message we expect is "tts_playback_done", which
-            # the browser sends after it has finished playing all TTS audio chunks.
-            # We use this as the signal to un-mute VAD so the user can speak again.
             if "text" in message:
                 try:
                     ctrl = json.loads(message["text"])
                 except (TypeError, ValueError):
                     ctrl = None
-                if isinstance(ctrl, dict) and ctrl.get("type") == "tts_playback_done":
+                action = ctrl.get("type") if isinstance(ctrl, dict) else None
+                if action == "pause" and finalize_at is None:
+                    paused = True
+                    # Close the provider stream so a long pause cannot time out
+                    # and submit the turn. Keep the finalized words for resume.
+                    if session is None:
+                        vad.reset()
+                        await websocket.send_json({"type": "voice_paused"})
+                    else:
+                        session.stop()
+                        finalize_at = time.monotonic() + 10
+                elif action == "resume" and session is None:
+                    paused = False
+                elif action == "tts_playback_done":
                     tts_playing = False
                     logger.info("Voice playback done, re-enabling VAD")
 
             chunk = message.get("bytes")
             event = None
-            if chunk and not tts_playing and finalize_at is None:
+            if chunk and not paused and not tts_playing and finalize_at is None:
                 event = vad.process_audio(chunk)
                 if event == "speech_started" and session is None:
                     speech_start = time.monotonic()
                     session = stt.new_session()
                     session.start()
-                    segments.clear()
-                    await websocket.send_json({"type": "vad", "event": "speech_started"})
+                    await websocket.send_json({
+                        "type": "vad", "event": "speech_started", "continuation": bool(segments),
+                    })
                 if session is not None:
                     session.feed(chunk)
 
@@ -224,6 +245,7 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
             if session is not None:
                 done = False
                 error = None
+                preview = None
                 for result in session.poll():
                     if result is None:
                         done = True
@@ -231,16 +253,16 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                     elif "error" in result:
                         error = result["error"]
                         break
-                    elif result["is_final"]:
-                        if text := result["text"].strip():
+                    if text := result["text"].strip():
+                        if result["is_final"]:
                             segments.append(text)
-                            await websocket.send_json({
-                                "type": "interim", "text": " ".join(segments),
-                            })
-                    elif text := result["text"].strip():
-                        await websocket.send_json({
-                            "type": "interim", "text": " ".join([*segments, text]),
-                        })
+                            preview = " ".join(segments)
+                        else:
+                            preview = " ".join([*segments, text])
+
+                # Publish only the latest draft, never a transient finalized prefix.
+                if preview and not done and not error:
+                    await websocket.send_json({"type": "interim", "text": preview})
 
                 if not done and finalize_at is not None and now >= finalize_at:
                     error = error or "Speech recognition timed out. Try speaking again."
@@ -250,6 +272,12 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                     finalize_at = None
                     vad.reset()
                     final_transcript = " ".join(segments)
+                    if paused and not error:
+                        if final_transcript:
+                            await websocket.send_json({"type": "interim", "text": final_transcript})
+                        await websocket.send_json({"type": "voice_paused"})
+                        continue
+                    segments.clear()
                     if error or not final_transcript:
                         await websocket.send_json({
                             "type": "turn_error",

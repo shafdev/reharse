@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from .config import get_settings
+from .interviews import OPENING_QUESTIONS, InterviewType
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
 
@@ -49,19 +50,55 @@ def pool() -> asyncpg.Pool:
     return _pool
 
 
-async def create_conversation(user_id: str = "local", title: str = "New conversation") -> dict[str, Any]:
+async def register_materials(conn, conversation_id: UUID, files: list[dict]) -> list[dict]:
+    rows = []
+    for file in files:
+        file_id = uuid4()
+        await conn.execute(
+            """INSERT INTO interview_materials (id, conversation_id, name, size)
+               VALUES ($1, $2, $3, $4)""",
+            file_id, conversation_id, file["name"], file["size"],
+        )
+        rows.append({"id": str(file_id), "name": file["name"], "size": file["size"],
+                     "status": "uploading", "error": None})
+    return rows
+
+
+async def create_conversation(
+    user_id: str = "local",
+    title: str = "New conversation",
+    *,
+    interview_type: InterviewType | None = None,
+    materials: list[dict] | None = None,
+) -> dict[str, Any]:
     conversation_id = uuid4()
-    row = await pool().fetchrow(
-        """
-        INSERT INTO conversations (id, user_id, title)
-        VALUES ($1, $2, $3)
-        RETURNING id, user_id, title, created_at, updated_at, archived_at
-        """,
-        conversation_id,
-        user_id,
-        title,
-    )
-    return _row_to_dict(row)
+    async with pool().acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO conversations (id, user_id, title, interview_type)
+                VALUES ($1, $2, $3, $4)
+                RETURNING id, user_id, title, interview_type, created_at, updated_at, archived_at
+                """,
+                conversation_id, user_id, interview_type or title, interview_type,
+            )
+            conversation = _row_to_dict(row)
+            if interview_type:
+                opening = await conn.fetchrow(
+                    """
+                    INSERT INTO messages (conversation_id, role, content, sequence)
+                    VALUES ($1, 'assistant', $2, 1)
+                    RETURNING id, conversation_id, role, content, sequence, created_at
+                    """,
+                    conversation_id, OPENING_QUESTIONS[interview_type],
+                )
+                conversation["messages"] = [_row_to_dict(opening)]
+                conversation["preview"] = opening["content"]
+            if materials:
+                conversation["materials"] = await register_materials(
+                    conn, conversation_id, materials,
+                )
+            return conversation
 
 
 async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
@@ -72,6 +109,7 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
             c.id,
             c.user_id,
             c.title,
+            c.interview_type,
             c.created_at,
             c.updated_at,
             c.archived_at,
@@ -101,7 +139,7 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
 async def get_conversation(conversation_id: str, user_id: str = "local") -> dict[str, Any] | None:
     row = await pool().fetchrow(
         """
-        SELECT id, user_id, title, created_at, updated_at, archived_at
+        SELECT id, user_id, title, interview_type, created_at, updated_at, archived_at
         FROM conversations
         WHERE id = $1 AND archived_at IS NULL
           AND (user_id = $2 OR starts_with(user_id, $2 || ':'))

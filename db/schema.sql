@@ -29,3 +29,25 @@ CREATE TABLE IF NOT EXISTS model_credentials (
     base_url TEXT NOT NULL,
     encrypted_key BYTEA NOT NULL
 );
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS interview_type TEXT;
+
+
+CREATE TABLE IF NOT EXISTS interview_materials (
+    id UUID PRIMARY KEY,
+    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size BETWEEN 1 AND 10485760),
+    status TEXT NOT NULL DEFAULT 'uploading' CHECK (status IN ('uploading','processing','ready','failed')),
+    source BYTEA,
+    extracted_text TEXT,
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK ((status = 'processing') = (source IS NOT NULL)),
+    CHECK ((status = 'ready') = (extracted_text IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_materials_interview ON interview_materials (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_materials_pending ON interview_materials (updated_at)
+    WHERE status IN ('uploading', 'processing');

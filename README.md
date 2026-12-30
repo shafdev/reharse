@@ -11,6 +11,27 @@ Rehearse is a voice and text chat app for interview practice. FastAPI serves the
 
 Settings offers OpenAI, DeepSeek, and any additional endpoints configured by the server operator. Set `OPENAI_BASE_URL` and `OPENAI_MODEL` to choose the default. Add other OpenAI-compatible endpoints with `OPENAI_ENDPOINT_MODELS`, a JSON object mapping base URLs to model IDs. The server checks the selected URL before forwarding the key.
 
+## Interview materials
+
+Attach up to five PDF, DOCX, Markdown or UTF-8 text files in **New interview**.
+The interview starts with its preset question. Upload and extraction run in the background.
+Select the file status beside the interview title to see progress, replace a failed file or
+remove a document. Choose **Done** to apply edits. Scanned PDFs need OCR first.
+
+Each file can be up to 10 MiB. The extracted text budget is 24,000 UTF-8 bytes across the
+interview. Each new voice or text request includes the ready files in full, with the latest
+complete exchanges that fit the 48,000-byte request budget. Large documents fail with an
+explanation. A file becoming ready or being removed affects the next request only.
+
+Rehearse temporarily queues uploads in PostgreSQL, clears the original bytes after parsing,
+and keeps the extracted text with the interview. Ready text and filenames go to the selected
+model provider. Removing a file stops future inclusion. Previously generated replies stay in
+the transcript. Archiving hides the interview and retains its data.
+
+Install the project dependencies and restart the API. Startup applies the additive database
+schema and launches one queue consumer across server processes. Extraction runs in a separate
+process, with a 25-second timeout per file. No separate worker command is needed.
+
 ## Set up an Ubuntu or Debian GCP VM
 
 After cloning the repository, run this on the VM as your regular SSH user with sudo access.

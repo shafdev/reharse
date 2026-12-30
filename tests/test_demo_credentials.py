@@ -4,13 +4,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from openai import AuthenticationError
 
-from fastapi import HTTPException
-
-from app import db, model_keys
-from app.config import Settings
+from app import db, materials, model_keys
 from app.api import browser_session, conversations, supabase_auth, ws_test
+from app.config import Settings
+from app.interviews import OPENING_QUESTIONS, InterviewType, interview_prompt
 from app.main import app
 from app.providers.llm import openai as openai_provider
 from app.providers.stt import gcp as speech
@@ -64,8 +64,15 @@ def demo(monkeypatch):
 
     monkeypatch.setattr(app.state, "auth_http", SimpleNamespace(get=auth_user), raising=False)
 
-    async def create_conversation(user_id, title):
+    async def create_conversation(
+        user_id, title="New conversation", *, interview_type=None, materials=None,
+    ):
         record = {"id": str(uuid4()), "user_id": user_id, "title": title, "messages": []}
+        if interview_type:
+            record["title"] = record["interview_type"] = interview_type
+            record["messages"].append({
+                "role": "assistant", "content": OPENING_QUESTIONS[interview_type],
+            })
         records[record["id"]] = record
         return record.copy()
 
@@ -108,6 +115,9 @@ def demo(monkeypatch):
             connections.append((base_url, model))
 
         async def stream_chat(self, context):
+            if context[-1]["content"] == "My project":
+                assert "Project interview" in context[0]["content"]
+                assert context[1]["content"] == OPENING_QUESTIONS[InterviewType.PROJECT]
             if self.api_key == "rejected-demo-key":
                 response = httpx.Response(
                     401, request=httpx.Request("POST", "https://model.test/chat/completions")
@@ -123,6 +133,11 @@ def demo(monkeypatch):
     monkeypatch.setattr(db, "get_conversation", get_conversation)
     monkeypatch.setattr(db, "list_conversations", list_conversations)
     monkeypatch.setattr(db, "update_conversation", update_conversation)
+
+    async def no_files(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(materials, "list_files", no_files)
     monkeypatch.setattr(db, "get_messages", get_messages)
     monkeypatch.setattr(db, "add_turn", add_turn)
     monkeypatch.setattr(conversations, "OpenAILLMProvider", Model)
@@ -192,11 +207,16 @@ async def test_text_history_follows_its_account_across_browsers(demo):
         assert (await first.get(path)).json()["title"] == "Demo conversation"
 
 
-async def voice_request(conversation_id, key=None, origin="https://demo.test", *, pause=False):
+async def voice_request(conversation_id, key=None, origin="https://demo.test", *, pause=False, playback_done=False):
     incoming = [{"type": "websocket.connect"}]
     if key is not None:
         incoming.append({"type": "websocket.receive", "text": json.dumps(key)})
         incoming.append({"type": "websocket.receive", "bytes": b"mock PCM"})
+        if playback_done:
+            incoming.extend([
+                {"type": "websocket.receive", "text": '{"type":"tts_playback_done"}'},
+                {"type": "websocket.receive", "bytes": b"mock PCM"},
+            ])
         if pause:
             incoming.extend([
                 {"type": "websocket.receive", "text": '{"type":"pause"}'},
@@ -227,8 +247,8 @@ async def voice_request(conversation_id, key=None, origin="https://demo.test", *
     return events
 
 
-async def test_voice_uses_first_message_key_and_checks_origin_and_owner(demo, monkeypatch):
-    keys, closed, connections = demo
+@pytest.fixture
+def mock_voice(monkeypatch):
     settings = ws_test.get_settings().model_copy(update={
         "stt_provider": "gcp", "tts_provider": "gcp",
     })
@@ -289,6 +309,86 @@ async def test_voice_uses_first_message_key_and_checks_origin_and_owner(demo, mo
     monkeypatch.setattr(speech, "GCPSTTProvider", Speech)
     monkeypatch.setattr(synthesis, "GCPTTSProvider", Synthesis)
 
+    return Synthesis
+
+
+async def test_voice_and_text_take_fresh_material_snapshots(demo, mock_voice, monkeypatch):
+    requests = []
+    rows = [{"name": "project.md", "status": "processing", "body": None}]
+
+    async def snapshot(cid, owner, *, context):
+        assert context
+        return rows
+
+    async def capture(self, messages):
+        requests.append(messages)
+        yield "What trade-offs did you consider?"
+
+    monkeypatch.setattr(materials, "list_files", snapshot)
+    monkeypatch.setattr(conversations.OpenAILLMProvider, "stream_chat", capture)
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={"interview_type": InterviewType.PROJECT})
+        cid = created.json()["id"]
+        path = f"/api/conversations/{cid}/messages"
+        headers = {"X-OpenAI-API-Key": "test-key"}
+        result = await client.post(path, json={"content": "A queue"}, headers=headers)
+        assert result.status_code == 200
+        rows[0].update(status="ready", body="Kafka project")
+        await voice_request(cid, {
+            "type": "model_key", "key": "voice-demo-key", "access_token": "reviewer-one",
+            "base_url": "https://api.deepseek.com/",
+        })
+        assert len(requests) == 2
+        assert "Kafka" not in str(requests[0]) and "1 interview" in requests[0][0]["content"]
+        assert "Kafka" in requests[1][1]["content"]
+        assert (await client.post(path, json={"content": "My answer"}, headers=headers)).status_code == 200
+        assert "Kafka" in requests[2][1]["content"]
+        assert "Kafka" not in str(await db.get_messages(cid, user_id=created.json()["user_id"]))
+
+
+async def test_voice_interview_speaks_existing_question_before_listening(demo, mock_voice, monkeypatch):
+    auth = {
+        "type": "model_key", "key": "voice-demo-key",
+        "base_url": "https://api.deepseek.com/", "access_token": "reviewer-one",
+    }
+    start = {**auth, "speak_opening": True}
+    topic = InterviewType.BEHAVIOURAL
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={"interview_type": topic})
+        interview = created.json()
+        cid = interview["id"]
+        events = await voice_request(cid, start)
+        updates = [json.loads(event["text"]) for event in events if "text" in event]
+        assert [msg["type"] for msg in updates] == ["config", "tts_chunk_start", "tts_stream_end"]
+        assert updates[0]["speak_opening"] is True
+        assert updates[1]["text"] == OPENING_QUESTIONS[topic]
+        assert [event["bytes"] for event in events if "bytes" in event] == [b"mock MP3"]
+        detail = f"/api/conversations/{cid}"
+        assert (await client.get(detail)).json()["messages"] == interview["messages"]
+
+        # Reconnecting without the launch flag goes straight to the candidate's answer.
+        resumed = await voice_request(cid, auth)
+        updates = [json.loads(event["text"]) for event in resumed if "text" in event]
+        assert updates[0]["speak_opening"] is False
+        assert updates[1]["type"] == "vad"
+        assert any(msg["type"] == "transcript" for msg in updates)
+        continued = await voice_request(cid, start)
+        assert not json.loads(continued[1]["text"])["speak_opening"]
+
+        async def unavailable(self, text):
+            raise RuntimeError("TTS unavailable")
+
+        monkeypatch.setattr(mock_voice, "synthesize", unavailable)
+        fresh = await client.post("/api/conversations", json={"interview_type": topic})
+        events = await voice_request(fresh.json()["id"], start, playback_done=True)
+        updates = [json.loads(event["text"]) for event in events if "text" in event]
+        assert updates[1]["type"] == "tts_stream_end"
+        assert updates[1]["audio_incomplete"] and updates[1]["total_chunks"] == 0
+        assert [msg["text"] for msg in updates if msg["type"] == "transcript"] == ["Spoken message"]
+
+
+async def test_voice_uses_first_message_key_and_checks_origin_and_owner(demo, mock_voice):
+    keys, closed, connections = demo
     async with browser() as first:
         conversation = await first.post("/api/conversations", json={})
         conversation_id = conversation.json()["id"]
@@ -500,3 +600,29 @@ def test_encrypted_key_survives_restart_and_rejects_substitution(monkeypatch, tm
     with pytest.raises(HTTPException):
         model_keys.decrypt_model_key("one", "https://example.org", encrypted)
     assert not key_file.exists()
+
+
+async def test_new_interview_setup(demo):
+    assert interview_prompt({}, "ordinary chat") == "ordinary chat"
+    async with browser() as client, browser(token="reviewer-two") as outsider:
+        path = "/api/conversations"
+        invalid = await client.post(path, json={"interview_type": "other"})
+        assert invalid.status_code == 422
+        for topic in InterviewType:
+            created = await client.post(path, json={"interview_type": topic})
+            assert created.status_code == 200
+            interview = created.json()
+            assert interview["title"] == topic
+            assert interview["messages"] == [
+                {"role": "assistant", "content": OPENING_QUESTIONS[topic]},
+            ]
+            detail = f"{path}/{interview['id']}"
+            assert (await outsider.get(detail)).status_code == 404
+            assert (await client.get(detail)).json()["interview_type"] == topic
+
+        await client.patch(detail, json={"title": "Practice"})
+        result = await client.post(
+            f"{detail}/messages", json={"content": "My project"},
+            headers={"X-OpenAI-API-Key": "demo-key"},
+        )
+        assert result.status_code == 200

@@ -11,8 +11,10 @@ from .. import db
 from ..config import get_settings
 from ..providers.llm.openai import OpenAILLMProvider, model_error
 from ..providers.stt.base import STTSession
+from ..providers.tts.base import TTSProvider
 from ..providers.vad.detector import VoiceActivityDetector
 from ..providers.voice import VoiceConfigurationError, make_voice_providers
+from ..turns import build_turn
 from .browser_session import resolve_model_credentials
 from .supabase_auth import account_owner, can_send_credentials, verify_account
 
@@ -67,6 +69,21 @@ def _strip_markdown(text: str) -> str:
     return text
 
 
+async def _send_speech_chunk(websocket: WebSocket, tts: TTSProvider, text: str, index: int) -> bool:
+    try:
+        audio = await tts.synthesize(text)
+    except Exception as exc:
+        logger.warning("Speech synthesis failed (%s)", type(exc).__name__)
+        return False
+    if not audio:
+        return False
+    await websocket.send_json({
+        "type": "tts_chunk_start", "index": index, "text": text, "bytes": len(audio),
+    })
+    await websocket.send_bytes(audio)
+    return True
+
+
 # Authenticate and resolve the account credential before accepting microphone audio.
 # Playback completion reopens the microphone gate.
 @test_router.websocket("/ws/vad_gcp_tts")
@@ -91,11 +108,13 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
     supplied_key = credential_id = None
     base_url = None
     access_token = None
+    speak_opening = False
     if isinstance(credentials, dict) and credentials.get("type") == "model_key":
         supplied_key = credentials.get("key")
         credential_id = credentials.get("credential_id")
         base_url = credentials.get("base_url")
         access_token = credentials.get("access_token")
+        speak_opening = credentials.get("speak_opening") is True
     del credentials
     try:
         owner = account_owner(await verify_account(websocket, access_token))
@@ -130,6 +149,11 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 })
                 await websocket.close(code=1008)
                 return
+        opening = None
+        if speak_opening and conversation.get("interview_type"):
+            messages = await db.get_messages(conversation_id, user_id=owner)
+            if len(messages) == 1 and messages[0]["role"] == "assistant":
+                opening = messages[0]["content"]
         vad = VoiceActivityDetector()
         stt, tts = make_voice_providers(settings)
         llm = OpenAILLMProvider(api_key=key, base_url=endpoint, model=model)
@@ -168,7 +192,7 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
     # When True the browser is playing TTS audio.
     # We discard incoming mic chunks during this window so the speaker output
     # does NOT re-trigger the VAD (echo / feedback loop prevention).
-    tts_playing = False
+    tts_playing = bool(opening)
 
     try:
         await websocket.send_json({
@@ -179,7 +203,15 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
             "stt_engine": stt.name,
             "tts_engine": tts.name,
             "conversation_id": conversation_id,
+            "speak_opening": bool(opening),
         })
+        if opening:
+            # The first turn is already in the transcript. Speak it as one short prompt.
+            sent = await _send_speech_chunk(websocket, tts, opening, 1)
+            await websocket.send_json({
+                "type": "tts_stream_end", "total_chunks": int(sent), "audio_incomplete": not sent,
+            })
+
         while True:
             # Wait for the next WebSocket message — either raw binary (mic audio)
             # or a JSON text control message from the browser.
@@ -289,14 +321,7 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 await websocket.send_json({
                     "type": "transcript", "text": final_transcript, "is_final": True,
                 })
-                stored_messages = await db.get_messages(conversation_id, user_id=owner)
-                history = [{"role": "system", "content": SYSTEM_PROMPT}]
-                history.extend(
-                    {"role": message["role"], "content": message["content"]}
-                    for message in stored_messages
-                    if message["role"] in {"user", "assistant"}
-                )
-                history.append({"role": "user", "content": final_transcript})
+                history = await build_turn(conversation, owner, final_transcript, SYSTEM_PROMPT)
                 await websocket.send_json({"type": "llm_start"})
 
                 try:
@@ -338,23 +363,10 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                     text = _strip_markdown(sentence)
                     if not text:
                         continue
-                    try:
-                        mp3 = await tts.synthesize(text)
-                    except Exception as exc:
-                        logger.warning("Speech synthesis failed (%s)", type(exc).__name__)
-                        audio_incomplete = True
-                        break
-                    if not mp3:
+                    if not await _send_speech_chunk(websocket, tts, text, chunk_index + 1):
                         audio_incomplete = True
                         break
                     chunk_index += 1
-                    await websocket.send_json({
-                        "type": "tts_chunk_start",
-                        "index": chunk_index,
-                        "text": text,
-                        "bytes": len(mp3),
-                    })
-                    await websocket.send_bytes(mp3)
 
                 await websocket.send_json({"type": "llm_done", "text": response_text})
                 await websocket.send_json({

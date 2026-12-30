@@ -141,7 +141,7 @@ input::placeholder, textarea::placeholder { color: #9a9db9; opacity: 1; }
 .history-top svg { width: 22px; height: 22px; }
 #new-conversation { width: 42px; height: 42px; }
 .history-open #new-conversation { flex: 1; }
-.history-open #new-conversation:after { content: "New conversation"; font-size: 14px; }
+.history-open #new-conversation:after { content: "New interview"; font-size: 14px; }
 #history-body {
   display: flex;
   flex-direction: column;
@@ -377,6 +377,90 @@ input::placeholder, textarea::placeholder { color: #9a9db9; opacity: 1; }
 .rename-dialog::backdrop { background: #050510aa; }
 .rename-dialog h2 { margin-bottom: 12px; }
 .rename-actions { justify-content: end; }
+
+/* Interview setup and the current interview's reference files. */
+body:has(.interview-dialog[open]) { overflow: hidden; }
+#interview-form[aria-busy] { cursor: progress; }
+#interview-form select:disabled { opacity: .6; }
+.interview-dialog {
+  width: min(510px, 100% - 32px);
+  max-height: calc(100svh - 36px);
+  overflow: auto;
+  padding: 28px;
+  border-color: #323453;
+}
+.interview-dialog::backdrop { background: #060716b8; }
+#interview-heading { font-size: 28px; letter-spacing: -.95px; margin: 0 32px 23px 0; }
+#close-interview { position: absolute; right: 16px; top: 18px; }
+.interview-dialog label, #materials-label { display: block; font-size: 14px; font-weight: 590; }
+#materials-label span { font-weight: 400; }
+#interview-type {
+  color: inherit;
+  font: inherit;
+  background: var(--field);
+  border: 1px solid #414361;
+  border-radius: 10px;
+  width: 100%;
+  margin: 9px 0 23px;
+  padding: 12px 14px;
+  min-height: 46px;
+}
+#attachments { margin: 0; padding: 0; max-height: 27svh; overflow: auto; }
+#attachments:not(:empty) { margin-top: 9px; }
+#attachments li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  background: #23253f;
+  border-radius: 10px;
+  font-size: 14px;
+}
+#attachments li + li { margin-top: 7px; }
+#attachments li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#attachments a { justify-content: flex-start; }
+#attachments small { display: block; margin-top: 3px; }
+#attachments .retry-file { width: auto; color: var(--lavender); font-size: 13px; }
+#attachments a:hover { text-decoration: underline; }
+#attachments small, #choose-materials small { font-size: 12px; color: var(--muted); font-weight: 400; }
+#attachments button { width: 32px; height: 32px; }
+#attachments svg { width: 17px; color: var(--lavender); }
+#choose-materials {
+  margin: 9px 0 11px;
+  flex-direction: column;
+  width: 100%;
+  gap: 7px;
+  border: 1px dashed #555879;
+  background: #16172a;
+  border-radius: 12px;
+  padding: 19px 12px;
+}
+#choose-materials:hover, #choose-materials.dragging { background: #201f40; border-color: var(--lavender); }
+#choose-materials > * { pointer-events: none; }
+#choose-materials svg { width: 24px; height: 24px; color: var(--lavender); margin-bottom: 3px; }
+#choose-materials strong { font-size: 14px; font-weight: 560; }
+#attachments:not(:empty) + #choose-materials { padding-block: 11px; flex-direction: row; }
+#attachments:not(:empty) + #choose-materials svg { margin: 0; width: 18px; height: 18px; }
+#attachments:not(:empty) + #choose-materials small { display: none; }
+#interview-error { font-size: 13px; color: #ffc266; margin: 8px 0; overflow-wrap: anywhere; }
+#materials-privacy { display: flex; gap: 7px; align-items: start; color: var(--muted); font-size: 12.5px; }
+#materials-privacy svg { width: 15px; height: 15px; margin-top: 2px; }
+.interview-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 24px; }
+.interview-actions button { padding-inline: 18px; }
+#session-files { flex: none; color: var(--lavender); font-size: 13px; gap: 5px; }
+#session-files svg { width: 16px; height: 16px; }
+#session-files:hover { text-decoration: underline; }
+@media (max-width: 510px) {
+  .interview-dialog { padding: 20px; }
+  #interview-heading { font-size: 24px; }
+  #close-interview { right: 10px; top: 13px; }
+  .interview-actions { gap: 8px; }
+  .interview-actions button { padding-inline: 10px; gap: 6px; font-size: 13px; flex: 1; }
+}
+@media (max-width: 370px) {
+  .interview-actions { flex-direction: column; }
+  .interview-actions button { width: 100%; }
+}
 
 @media (min-width: 1120px) {
   .history-open .workspace { margin-left: var(--history); }

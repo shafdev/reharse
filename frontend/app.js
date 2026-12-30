@@ -23,11 +23,13 @@ const state = {
   historyRequest: 0,
   archiving: new Set(),
   activeConversationId: null,
+  materials: [],
   messages: [],
   ws: null,
   micCtx: null,
   stream: null,
   playbackCtx: null,
+  playingOpening: false,
   audioQueue: [],
   queueRunning: false,
   allChunksSent: false,
@@ -160,6 +162,7 @@ function updateSendButton() {
 }
 
 function updateComposer() {
+  els.newConversation.disabled = state.sending || state.loadingConversation || state.finalizing;
   const connected = Boolean(state.ws && !state.connecting);
   const blocked = els.input.disabled || state.sending;
   els.editor.hidden = !state.typing;
@@ -185,6 +188,7 @@ function updateAnswer() {
   if (!state.credentialId) words = "Add your API key in Settings to start.";
   else if (!words) {
     if (state.paused) words = "Interview paused.";
+    else if (state.playingOpening) words = "Listen to the first question…";
     else if (state.connecting) words = "Connecting…";
     else words = state.ws ? "Start speaking…" : "Tap the microphone to start speaking.";
   }
@@ -294,13 +298,15 @@ for (const media of [narrow, overlay]) {
   media.addEventListener("change", () => setHistoryOpen(!historyBody.hidden));
 }
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !historyBody.hidden && !els.renameDialog.open && !event.defaultPrevented) {
+  if (event.key === "Escape" && !historyBody.hidden &&
+      !document.querySelector("dialog[open]") && !event.defaultPrevented) {
     closeHistory();
   }
 });
 
 function showPage(focus = false) {
   setHistoryOpen(false);
+  if (setup.open) setup.close();
   const login = !state.signedIn;
   const settings = !login && currentChatPath() === "/settings";
   els.loginPage.hidden = !login;
@@ -334,6 +340,8 @@ function requestSignIn(message = "", returnPath = currentChatPath()) {
     window.history.replaceState(null, "", "/login");
   }
   if (wasSignedIn) {
+    for (const controller of uploads.values()) controller.abort();
+    if (setup.open) setup.close();
     state.historyRequest += 1;
     state.conversations = [];
     els.search.value = "";
@@ -597,8 +605,11 @@ async function loadConversation(conversationId) {
   try {
     const conversation = await api(`/api/conversations/${conversationId}`);
     if (navigation !== state.navigation || state.archiving.has(conversationId)) return;
-    if (state.activeConversationId !== conversationId) els.input.value = "";
+    if (state.activeConversationId !== conversationId) {
+      els.input.value = "";
+    }
     state.activeConversationId = conversation.id;
+    setMaterials(conversation.materials || []);
     state.messages = conversation.messages || [];
     resetLiveMessages();
     renderConversationList();
@@ -612,14 +623,20 @@ async function loadConversation(conversationId) {
   }
 }
 
-function startDraftConversation() {
+function startDraftConversation(conversation = null) {
   state.navigation += 1;
   state.loadingConversation = false;
   disconnectVoice();
-  state.activeConversationId = null;
-  state.messages = [];
+  state.activeConversationId = conversation?.id ?? null;
+  state.messages = conversation?.messages || [];
+  if (conversation) {
+    state.conversations.unshift({ ...conversation, materials: undefined });
+    els.search.value = "";
+  }
+  setMaterials(conversation?.materials || []);
   resetLiveMessages();
   els.input.value = "";
+  updateSendButton();
   setConnection("Ready");
   renderConversationList();
   renderMessages();
@@ -705,7 +722,9 @@ function startMicStream(socket) {
   const source = state.micCtx.createMediaStreamSource(state.stream);
   const node = new AudioWorkletNode(state.micCtx, "pcm-processor");
   node.port.onmessage = (event) => {
-    if (state.ws === socket && !state.paused && socket.readyState === WebSocket.OPEN) socket.send(event.data);
+    if (state.ws === socket && !state.paused && !state.playingOpening && socket.readyState === WebSocket.OPEN) {
+      socket.send(event.data);
+    }
   };
   source.connect(node);
 }
@@ -715,6 +734,7 @@ function stopPlayback() {
   try { state.playbackCtx?.close(); } catch {}
   state.currentSource = null;
   state.playbackCtx = null;
+  state.playingOpening = false;
   state.audioQueue = [];
   state.queueRunning = false;
   state.allChunksSent = false;
@@ -738,9 +758,10 @@ async function scheduleAudio(arrayBuffer, text, socket) {
       if (state.currentSource === source) state.currentSource = null;
       resolve();
     };
-    source.start();
+    // The new interview's audio clock starts on click. Setup and synthesis count toward the pause.
+    source.start(state.playingOpening ? Math.max(context.currentTime, 2.5) : 0);
     state.currentSource = source;
-    appendPlayedAssistantChunk(text);
+    if (!state.playingOpening) appendPlayedAssistantChunk(text);
   });
 }
 
@@ -770,6 +791,7 @@ async function drainAudioQueue(socket) {
 function finishPlayback(socket) {
   if (!state.allChunksSent || state.queueRunning || state.audioQueue.length) return;
   state.allChunksSent = false;
+  state.playingOpening = false;
   state.liveUserMessage = null;
   updateAnswer();
   if (state.playbackError) {
@@ -787,7 +809,16 @@ function finishPlayback(socket) {
   }
 }
 
-async function connectVoice() {
+// Resume on the user gesture, before creating the conversation or requesting the mic.
+function unlockPlayback() {
+  const playback = new AudioContext();
+  playback.resume().catch((error) => {
+    if (state.playbackCtx === playback) disconnectVoice("Cannot start audio: " + error.message);
+  });
+  return playback;
+}
+
+async function connectVoice(openingPlayback = null) {
   if (!navigator.mediaDevices) {
     setConnection("Microphone is unavailable in this browser context");
     return;
@@ -800,12 +831,7 @@ async function connectVoice() {
   updateControls();
   setConnection("Connecting microphone");
   try {
-    // Unlock speaker output during the microphone click, before any network waits.
-    const playback = new AudioContext();
-    state.playbackCtx = playback;
-    playback.resume().catch((error) => {
-      if (state.playbackCtx === playback) disconnectVoice("Cannot start audio: " + error.message);
-    });
+    state.playbackCtx = openingPlayback ?? unlockPlayback();
     const conversationId = await ensureConversation(navigation);
     if (!conversationId || attempt !== state.voiceAttempt) return;
     const mic = await setupMic();
@@ -819,19 +845,20 @@ async function connectVoice() {
     url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     state.ws = socket;
-    configureVoiceSocket(socket, credentialId, baseUrl, state.accessToken);
+    configureVoiceSocket(socket, credentialId, baseUrl, state.accessToken, Boolean(openingPlayback));
   } catch (error) {
     if (attempt === state.voiceAttempt) disconnectVoice(error.message);
   }
 }
 
-function configureVoiceSocket(socket, credentialId, baseUrl, accessToken) {
+function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakOpening) {
   let errorMessage = "";
   socket.binaryType = "arraybuffer";
   socket.onopen = () => {
     if (state.ws === socket) {
       socket.send(JSON.stringify({
         type: "model_key", credential_id: credentialId, base_url: baseUrl, access_token: accessToken,
+        speak_opening: speakOpening,
       }));
     }
     accessToken = "";
@@ -852,11 +879,12 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken) {
     }
     if (msg.type === "config") {
       try {
+        state.playingOpening = Boolean(msg.speak_opening);
         startMicStream(socket);
         state.connecting = false;
         updateControls();
         els.voice.classList.add("connected");
-        setConnection("Connected");
+        setConnection(state.playingOpening ? "Thinking" : "Connected");
       } catch (error) {
         disconnectVoice(error.message);
       }
@@ -1078,12 +1106,305 @@ els.keyForm.addEventListener("submit", (event) => {
 els.clearKey.addEventListener("click", () => {
   if (!els.clearKey.disabled && state.credentialId) persistModelSettings(null);
 });
-els.newConversation.addEventListener("click", () => {
-  setHistoryOpen(false);
-  startDraftConversation();
-  const target = state.typing ? els.input : els.voice;
-  (target.disabled ? els.sessionName : target).focus();
+const setup = document.getElementById("interview-dialog");
+const setupForm = document.getElementById("interview-form");
+const setupHeading = document.getElementById("interview-heading");
+const interviewType = document.getElementById("interview-type");
+const sessionFiles = document.getElementById("session-files");
+const picker = document.getElementById("choose-materials");
+const fileInput = document.getElementById("interview-files");
+const attachments = document.getElementById("attachments");
+const setupError = document.getElementById("interview-error");
+let pendingFiles = [];
+let startingInterview = false;
+
+let statusTimer;
+let materialsVersion = 0;
+let editingMaterials = false;
+const uploads = new Map();
+
+function setMaterials(files) {
+  clearTimeout(statusTimer);
+  const version = ++materialsVersion;
+  const conversationId = state.activeConversationId;
+  state.materials = files;
+  const ready = files.filter((item) => item.status === "ready").length;
+  const failed = files.filter((item) => item.status === "failed").length;
+  const pending = files.length - ready - failed;
+  sessionFiles.hidden = !files.length && !(conversationId && state.conversations.some(
+    (item) => item.id === conversationId && item.interview_type
+  ));
+  const label = sessionFiles.querySelector("span");
+  if (!files.length) label.textContent = "Add files";
+  else if (pending) label.textContent = ready ? `${ready} of ${files.length} ready` : `Processing ${pending}…`;
+  else label.textContent = ready ? `${ready} ready` : "Files";
+  if (failed) {
+    const prefix = ready || pending ? label.textContent + " · " : "";
+    label.textContent = prefix + failed + " failed";
+  }
+  sessionFiles.title = pending ? "You can keep answering while files process." : "Interview materials";
+  if (setup.open && editingMaterials && !startingInterview) {
+    let changed = false;
+    for (const file of pendingFiles) {
+      const updated = file.id && files.find((item) => item.id === file.id);
+      if (updated && updated.status !== file.status) {
+        Object.assign(file, updated);
+        changed = true;
+      }
+    }
+    if (changed) renderFiles();
+  }
+  if (pending) {
+    statusTimer = setTimeout(async () => {
+      try {
+        const rows = await api(`/api/conversations/${conversationId}/materials`);
+        if (version === materialsVersion) setMaterials(rows);
+      } catch (error) {
+        if (version !== materialsVersion || error.status === 401) return;
+        if (error.status === 404) return setMaterials([]);
+        label.textContent = "Checking files…";
+        statusTimer = setTimeout(() => {
+          if (version === materialsVersion) setMaterials(files);
+        }, 4000);
+      }
+    }, 2000);
+  }
+}
+
+function beginUploads(conversationId, registered, files) {
+  registered.forEach((item, index) => uploadFile(conversationId, item, files[index]));
+}
+
+async function uploadFile(conversationId, item, file) {
+  const controller = new AbortController();
+  uploads.set(item.id, controller);
+  const timeout = setTimeout(() => controller.abort(), 120000);
+  try {
+    await api(`/api/conversations/${conversationId}/materials/${item.id}`, {
+      method: "PUT", headers: { "Content-Type": "application/octet-stream" },
+      body: file, signal: controller.signal,
+    });
+  } catch (error) {
+    if (conversationId !== state.activeConversationId || error.status === 409) return;
+    const updated = state.materials.map((row) => row.id === item.id && row.status === "uploading"
+      ? { ...row, status: "failed", error: "Upload interrupted. Retry this file." } : row);
+    setMaterials(updated);
+  } finally {
+    clearTimeout(timeout);
+    uploads.delete(item.id);
+  }
+}
+
+function fileDescription({ name, size }) {
+  return { name, size };
+}
+
+async function saveMaterials() {
+  const id = state.activeConversationId;
+  const files = pendingFiles.filter((item) => !item.id);
+  const removed = state.materials.filter((item) => !pendingFiles.some((file) => file.id === item.id));
+  if (!files.length && !removed.length) {
+    setup.close();
+    return;
+  }
+  const result = await api(`/api/conversations/${id}/materials`, {
+    method: "PATCH",
+    body: JSON.stringify({ add: files.map(fileDescription), remove: removed.map((file) => file.id) }),
+  });
+  if (id !== state.activeConversationId) return;
+  for (const file of removed) uploads.get(file.id)?.abort();
+  setup.close();
+  setMaterials(result.materials);
+  beginUploads(id, result.added, files);
+}
+
+function retryMaterial(file, index) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = fileInput.accept;
+  input.addEventListener("change", () => {
+    const replacement = input.files[0];
+    if (!replacement || !setup.open || pendingFiles[index] !== file) return;
+    pendingFiles.splice(index, 1);
+    const count = pendingFiles.length;
+    addMaterials([replacement]);
+    if (count === pendingFiles.length) {
+      pendingFiles.splice(index, 0, file);
+      renderFiles();
+    } else {
+      showSetupError("");
+    }
+  });
+  input.click();
+}
+
+function showSetupError(message) {
+  setupError.textContent = message;
+  setupError.hidden = !message;
+}
+
+function renderFiles() {
+  for (const link of attachments.querySelectorAll("a")) URL.revokeObjectURL(link.href);
+  attachments.replaceChildren();
+  for (const [index, file] of pendingFiles.entries()) {
+    const row = document.createElement("li");
+    const info = document.createElement("div");
+    const name = document.createElement(file.id ? "span" : "a");
+    if (!file.id) {
+      name.href = URL.createObjectURL(file);
+      name.download = file.name;
+    }
+    name.textContent = file.name;
+    const detail = document.createElement("small");
+    const size = file.size >= 1048576
+      ? (file.size / 1048576).toFixed(1) + " MB" : Math.ceil(file.size / 1024) + " KB";
+    const labels = { ready: "Ready", uploading: "Uploading…", processing: "Processing…" };
+    detail.textContent = file.error || labels[file.status] || size;
+    info.append(name, detail);
+    row.append(info);
+    if (file.status === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Retry";
+      retry.className = "retry-file";
+      retry.setAttribute("aria-label", "Retry " + file.name);
+      retry.addEventListener("click", () => retryMaterial(file, index));
+      row.append(retry);
+    }
+    const remove = document.getElementById("remove-file").content.firstElementChild.cloneNode(true);
+    labelControl(remove, "Remove " + file.name);
+    remove.addEventListener("click", () => {
+      pendingFiles.splice(index, 1);
+      showSetupError("");
+      renderFiles();
+      picker.focus();
+    });
+    row.append(remove);
+    attachments.append(row);
+  }
+  picker.querySelector("strong").textContent = pendingFiles.length ? "Add more files" : "Add files";
+}
+
+
+function addMaterials(files) {
+  const errors = [];
+  for (const file of files) {
+    if (pendingFiles.length >= 5) {
+      errors.push("You can attach up to five files per interview.");
+      break;
+    } else if (file.name.length > 200 || /[\\/\x00-\x1F\x7F]/.test(file.name)) {
+      errors.push("Use a simple filename of up to 200 characters.");
+    } else if (!/\.(pdf|docx|md|markdown|txt)$/i.test(file.name)) {
+      errors.push(`${file.name}: choose a PDF, DOCX, MD or TXT file.`);
+    } else if (file.size > 10 * 1024 * 1024) {
+      errors.push(`${file.name} exceeds 10 MB.`);
+    } else if (!file.size) {
+      errors.push(`${file.name} is empty.`);
+    } else if (pendingFiles.some((item) => item.name === file.name &&
+        item.size === file.size && (item.id || item.lastModified === file.lastModified))) {
+      errors.push(`${file.name} is already attached.`);
+    } else {
+      pendingFiles.push(file);
+    }
+  }
+  showSetupError(errors.join(" "));
+  renderFiles();
+}
+
+function openInterviewSetup(editing = false) {
+  setupForm.reset();
+  attachments.scrollTop = 0;
+  editingMaterials = editing;
+  pendingFiles = editing ? state.materials.map((row) => ({ ...row })) : [];
+  setupHeading.textContent = editing ? "Interview materials" : "New interview";
+  document.getElementById("interview-options").hidden = editing;
+  for (const button of setupForm.querySelectorAll("[type=submit]")) {
+    button.hidden = editing !== (button.value === "done");
+  }
+  showSetupError("");
+  renderFiles();
+  setup.showModal();
+  setupHeading.focus({ preventScroll: true });
+}
+
+picker.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  addMaterials(fileInput.files);
+  fileInput.value = "";
 });
+picker.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  picker.classList.add("dragging");
+});
+picker.addEventListener("dragleave", () => picker.classList.remove("dragging"));
+setup.addEventListener("dragover", (event) => event.preventDefault());
+setup.addEventListener("drop", (event) => {
+  event.preventDefault();
+  picker.classList.remove("dragging");
+  if (!startingInterview && picker.contains(event.target)) addMaterials(event.dataTransfer.files);
+});
+
+els.newConversation.addEventListener("click", () => openInterviewSetup());
+sessionFiles.addEventListener("click", () => openInterviewSetup(true));
+document.getElementById("close-interview").addEventListener("click", () => setup.close());
+setup.addEventListener("cancel", (event) => {
+  if (startingInterview) event.preventDefault();
+});
+setup.addEventListener("click", (event) => {
+  if (event.target !== setup || startingInterview) return;
+  const bounds = setup.getBoundingClientRect();
+  if (event.clientX < bounds.left || event.clientX > bounds.right ||
+      event.clientY < bounds.top || event.clientY > bounds.bottom) setup.close();
+});
+setup.addEventListener("close", () => {
+  pendingFiles = [];
+  editingMaterials = false;
+  renderFiles();
+  picker.classList.remove("dragging");
+  fileInput.value = "";
+});
+
+setupForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const mode = event.submitter?.value;
+  if (startingInterview || !mode) return;
+  const files = [...pendingFiles];
+  const navigation = state.navigation;
+  startingInterview = true;
+  for (const control of setupForm.elements) control.disabled = true;
+  setupForm.setAttribute("aria-busy", "true");
+  showSetupError("");
+  let openingPlayback = null;
+  try {
+    if (mode === "done") return await saveMaterials();
+    if (mode === "voice" && state.credentialId && navigator.mediaDevices) {
+      openingPlayback = unlockPlayback();
+    }
+    const conversation = await api("/api/conversations", {
+      method: "POST",
+      body: JSON.stringify({ interview_type: interviewType.value, materials: files.map(fileDescription) }),
+    });
+    if (!setup.open || navigation !== state.navigation) return;
+    setup.close();
+    setHistoryOpen(false);
+    state.typing = mode === "text";
+    startDraftConversation(conversation);
+    beginUploads(conversation.id, conversation.materials || [], files);
+    const target = state.typing ? els.input : els.voice;
+    (target.disabled ? els.sessionName : target).focus();
+    if (!state.typing && !els.voice.disabled) connectVoice(openingPlayback);
+  } catch (error) {
+    showSetupError(error.message);
+  } finally {
+    if (openingPlayback && state.playbackCtx !== openingPlayback && openingPlayback.state !== "closed") {
+      openingPlayback.close().catch(() => {});
+    }
+    startingInterview = false;
+    setupForm.removeAttribute("aria-busy");
+    for (const control of setupForm.elements) control.disabled = false;
+  }
+});
+
 els.input.addEventListener("input", updateSendButton);
 els.mode.addEventListener("click", switchMode);
 els.pause.addEventListener("click", togglePause);

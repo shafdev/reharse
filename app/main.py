@@ -3,8 +3,9 @@
 # FastAPI application entry point.
 # Routers for WebSocket and REST are added here as components are built.
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from httpx import AsyncClient
 
-from . import db
+from . import db, material_worker, materials
 from .api.browser_session import router as browser_session_router
 from .api.conversations import router as conversations_router
 from .api.ws_test import test_router
@@ -32,7 +33,14 @@ async def lifespan(app: FastAPI):
     try:
         async with AsyncClient(timeout=6, follow_redirects=False) as auth_http:
             app.state.auth_http = auth_http
-            yield
+            app.state.materials_wakeup = asyncio.Event()
+            worker = asyncio.create_task(material_worker.run(app.state.materials_wakeup))
+            try:
+                yield
+            finally:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
     finally:
         await db.disconnect()
 
@@ -52,6 +60,7 @@ async def health() -> dict:
 
 app.include_router(browser_session_router)
 app.include_router(conversations_router)
+app.include_router(materials.router)
 app.include_router(test_router)
 frontend = Path(__file__).resolve().parent.parent / "frontend"
 

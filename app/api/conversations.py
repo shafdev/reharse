@@ -4,10 +4,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
-from .. import db
+from .. import db, materials
+from ..interviews import InterviewType
+from ..materials import MAX_FILES, Material
 from ..providers.llm.openai import OpenAILLMProvider, model_error
+from ..turns import build_turn
 from .browser_session import resolve_model_credentials
 from .supabase_auth import require_account_owner
 from .ws_test import SYSTEM_PROMPT
@@ -20,6 +23,8 @@ AccountOwner = Annotated[str, Depends(require_account_owner)]
 
 class ConversationCreate(BaseModel):
     title: str = "New conversation"
+    interview_type: InterviewType | None = None
+    materials: list[Material] = Field(default_factory=list, max_length=MAX_FILES)
 
 
 class ConversationUpdate(BaseModel):
@@ -38,7 +43,10 @@ async def list_conversations(owner: AccountOwner) -> list[dict]:
 
 @router.post("")
 async def create_conversation(payload: ConversationCreate, owner: AccountOwner) -> dict:
-    return await db.create_conversation(user_id=owner, title=payload.title)
+    return await db.create_conversation(
+        user_id=owner, title=payload.title, interview_type=payload.interview_type,
+        materials=[file.model_dump() for file in payload.materials],
+    )
 
 
 @router.get("/{conversation_id}")
@@ -47,6 +55,7 @@ async def get_conversation(conversation_id: UUID, owner: AccountOwner) -> dict:
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     conversation["messages"] = await db.get_messages(str(conversation_id), user_id=owner)
+    conversation["materials"] = await materials.list_files(conversation_id, owner)
     return conversation
 
 
@@ -83,15 +92,7 @@ async def send_chat_message(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    stored_messages = await db.get_messages(str(conversation_id), user_id=owner)
-    llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    llm_messages.extend(
-        {"role": message["role"], "content": message["content"]}
-        for message in stored_messages
-        if message["role"] in {"user", "assistant"}
-    )
-
-    llm_messages.append({"role": "user", "content": payload.content})
+    llm_messages = await build_turn(conversation, owner, payload.content, SYSTEM_PROMPT)
     try:
         async with aclosing(
             OpenAILLMProvider(api_key=model_key, base_url=endpoint, model=model)

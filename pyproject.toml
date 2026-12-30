@@ -7,6 +7,9 @@ name = "voice-assistant"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    # Interview documents
+    "pypdf>=6.0.0",
+    "python-docx>=1.2.0",
     # Web
     "fastapi>=0.111.0",
     "uvicorn[standard]>=0.29.0",
@@ -36,7 +39,6 @@ dependencies = [
 rag = [
     # RAG / document processing (optional — voice_assistant works without these)
     "chromadb>=0.5.0",
-    "pypdf>=4.0.0",
     "python-multipart>=0.0.9",
 ]
 dev = [

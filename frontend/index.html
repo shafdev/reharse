@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rehearse</title>
   <meta name="theme-color" content="#0f1020">
-  <link rel="stylesheet" href="/styles.css?v=10">
+  <link rel="stylesheet" href="/styles.css?v=12">
 </head>
 <body class="login-open">
   <main class="login-page" id="login-page" aria-labelledby="login-title">
@@ -41,7 +41,7 @@
           <circle cx="12" cy="12" r="3"/>
         </svg>
       </a>
-      <button id="new-conversation" class="icon-button" title="New conversation" aria-label="New conversation">
+      <button id="new-conversation" class="icon-button" title="New interview" aria-label="New interview" aria-haspopup="dialog" aria-controls="interview-dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
     </div>
@@ -64,6 +64,10 @@
         aria-controls="chat-history" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
       <h1 id="session-name" tabindex="-1">New conversation</h1>
+      <button type="button" id="session-files" aria-live="polite" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12 11 21a6 6 0 0 1-8-9l10-10a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L16 5"/></svg>
+        <span></span>
+      </button>
       <a href="#transcript-title" id="transcript-link">Transcript ↓</a>
     </header>
     <div class="interview-grid">
@@ -163,6 +167,53 @@
     </li>
   </template>
 
+  <template id="remove-file">
+    <button type="button" class="icon-button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </template>
+
+  <dialog id="interview-dialog" aria-labelledby="interview-heading" class="panel interview-dialog">
+    <form id="interview-form">
+      <h2 id="interview-heading" tabindex="-1" autofocus>New interview</h2>
+      <button class="icon-button" id="close-interview" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div id="interview-options">
+        <label for="interview-type">Interview type</label>
+        <select id="interview-type" required>
+          <option>System design</option>
+          <option>Behavioural</option>
+          <option>Coding discussion</option>
+          <option>Project interview</option>
+        </select>
+      </div>
+      <div id="materials-label">Interview materials <span class="subtle">(optional)</span></div>
+      <ul id="attachments" aria-label="Attached files" aria-live="polite"></ul>
+      <button id="choose-materials" type="button" aria-describedby="materials-label materials-privacy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        <strong>Add files</strong>
+        <small>PDF, DOCX, MD or TXT · 5 files max · 10 MB each · 24 KB of text in total</small>
+      </button>
+      <input type="file" id="interview-files" multiple hidden accept=".pdf,.docx,.md,.markdown,.txt" aria-label="Interview materials">
+      <p id="interview-error" role="alert" hidden></p>
+      <p id="materials-privacy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg>
+        You can start answering while files process. Rehearse saves extracted text with this interview
+        and shares it with your AI provider on future turns. Originals are discarded after processing.
+      </p>
+      <div class="interview-actions">
+        <button type="submit" class="settings-button" value="text">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3ZM7 8h10M7 12h6"/></svg>Text interview
+        </button>
+        <button type="submit" class="settings-button primary" value="voice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>Voice interview
+        </button>
+        <button type="submit" class="settings-button primary" value="done" hidden>Done</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="rename-dialog" class="rename-dialog" aria-labelledby="rename-title">
     <form id="rename-form" method="dialog">
       <h2 id="rename-title">Rename conversation</h2>
@@ -176,6 +227,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/app.js?v=15"></script>
+  <script type="module" src="/app.js?v=19"></script>
 </body>
 </html>

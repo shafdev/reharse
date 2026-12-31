@@ -170,6 +170,12 @@ async def exercise_review(client, pool, monkeypatch):
         return "/api/conversations/" + res.json()["id"]
 
     path = await create()
+    # A recent edit to an older interview must not move it above a newer one.
+    newer = await create()
+    assert (await client.patch(path, json={"title": "Renamed interview"})).status_code == 200
+    history = await client.get("/api/conversations")
+    assert [item["id"] for item in history.json()] == [newer.split("/")[-1], path.split("/")[-1]]
+
     headers = {"X-OpenAI-API-Key": "test-only"}
     assert (await client.post(path + "/feedback", headers=headers)).status_code == 409
     app.dependency_overrides[require_account_owner] = lambda: "other"

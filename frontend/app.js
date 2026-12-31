@@ -7,7 +7,6 @@ const state = {
   signedIn: false,
   accessToken: "",
   authConfig: null,
-  returnAfterLogin: "/",
   credentialId: "",
   savingSettings: false,
   baseUrl: "",
@@ -47,6 +46,7 @@ const state = {
 };
 
 const els = {
+  sessionCheck: document.getElementById("session-check"),
   loginPage: document.getElementById("login-page"),
   loginForm: document.getElementById("login-form"),
   loginEmail: document.getElementById("login-email"),
@@ -74,6 +74,8 @@ const els = {
   messages: document.getElementById("messages"),
   sessionName: document.getElementById("session-name"),
   historyEmpty: document.getElementById("history-empty"),
+  historyError: document.getElementById("history-error"),
+  closeConversation: document.getElementById("close-conversation"),
   composer: document.getElementById("composer"),
   input: document.getElementById("message-input"),
   send: document.getElementById("send-message"),
@@ -140,6 +142,19 @@ function setAccessToken(token) {
     if (token) sessionStorage.setItem(ACCESS_TOKEN_STORAGE, token);
     else sessionStorage.removeItem(ACCESS_TOKEN_STORAGE);
   } catch {}
+}
+
+function conversationPath(id) {
+  return id ? `/conversations/${id}` : "/";
+}
+
+function setActiveConversation(id) {
+  state.activeConversationId = id;
+  const path = conversationPath(id);
+  els.chatLink.href = path;
+  if (id && window.location.pathname !== path) {
+    window.history.pushState(null, "", path);
+  }
 }
 
 function updateControls() {
@@ -264,8 +279,9 @@ function updateSettingsHelp() {
       : "Your key is encrypted and saved for everyone signed in to this account.";
 }
 
-function currentChatPath() {
-  return ["/settings", "/settings/"].includes(window.location.pathname) ? "/settings" : "/";
+function currentChatPath(path = window.location.pathname) {
+  if (path === "/settings" || path === "/settings/") return "/settings";
+  return /^\/conversations\/[0-9a-f-]+$/i.test(path) ? path : "/";
 }
 
 const historyToggle = document.getElementById("history-toggle");
@@ -310,13 +326,14 @@ document.addEventListener("keydown", (event) => {
 });
 
 function showPage(focus = false) {
-  setHistoryOpen(false);
+  els.sessionCheck.hidden = true;
   if (setup.open) setup.close();
   const login = !state.signedIn;
   const settings = !login && currentChatPath() === "/settings";
   els.loginPage.hidden = !login;
   els.history.hidden = els.chatPage.hidden = login || settings;
   els.settingsPage.hidden = !settings;
+  setHistoryOpen(!login && !settings && (!overlay.matches || !state.activeConversationId));
   document.body.classList.toggle("login-open", login);
   document.body.classList.toggle("settings-open", settings);
   document.title = login ? "Sign in · Rehearse" : settings ? "Settings · Rehearse" : "Rehearse";
@@ -329,7 +346,8 @@ function showPage(focus = false) {
     updateSettingsHelp();
   }
   if (focus) {
-    const target = login ? els.loginEmail : settings ? els.settingsTitle : els.sessionName;
+    const target = login ? els.loginEmail : settings ? els.settingsTitle
+      : state.activeConversationId ? els.sessionName : historyToggle;
     target.focus();
   }
 }
@@ -341,8 +359,7 @@ function requestSignIn(message = "", returnPath = currentChatPath()) {
   state.credentialId = "";
   els.settingsStatus.textContent = "";
   if (!["/login", "/login/"].includes(window.location.pathname)) {
-    state.returnAfterLogin = returnPath;
-    window.history.replaceState(null, "", "/login");
+    window.history.replaceState({ returnPath }, "", "/login");
   }
   if (wasSignedIn) {
     for (const controller of uploads.values()) controller.abort();
@@ -351,7 +368,7 @@ function requestSignIn(message = "", returnPath = currentChatPath()) {
     state.conversations = [];
     els.search.value = "";
     if (els.renameDialog.open) els.renameDialog.close();
-    startDraftConversation();
+    resetWorkspace();
   }
   els.loginPassword.value = "";
   els.loginStatus.textContent = message;
@@ -362,8 +379,12 @@ function requestSignIn(message = "", returnPath = currentChatPath()) {
 function navigate(event) {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  window.history.pushState(null, "", event.currentTarget.href);
-  showPage(true);
+  if (window.location.href !== event.currentTarget.href) {
+    const entry = event.currentTarget === els.settingsLink
+      ? { conversationId: state.activeConversationId } : null;
+    window.history.pushState(entry, "", event.currentTarget.href);
+  }
+  restorePage();
 }
 
 const entries = document.getElementById("transcript-entries");
@@ -533,7 +554,7 @@ function appendPlayedAssistantChunk(text) {
 
 function renderConversationList() {
   const selected = state.conversations.find((item) => item.id === state.activeConversationId);
-  els.sessionName.textContent = selected?.title || "New conversation";
+  els.sessionName.textContent = selected?.title || (state.activeConversationId ? "New conversation" : "");
   const query = els.search.value.trim().toLowerCase();
   const visible = state.conversations.filter((conversation) => {
     const haystack = `${conversation.title} ${conversation.preview || ""}`.toLowerCase();
@@ -549,17 +570,16 @@ function renderConversationList() {
     const active = conversation.id === state.activeConversationId;
     row.classList.toggle("active", active);
     if (active) item.setAttribute("aria-current", "true");
-    item.disabled = rename.disabled = archive.disabled = state.archiving.has(conversation.id);
+    rename.disabled = archive.disabled = state.archiving.has(conversation.id);
+    if (!archive.disabled) {
+      item.href = conversationPath(conversation.id);
+      item.addEventListener("click", navigate);
+    }
     item.querySelector("strong").textContent = conversation.title;
     item.querySelector("span").textContent = conversation.finished_at
       ? "Interview feedback" : conversation.preview || "No messages yet";
     rename.setAttribute("aria-label", `Rename ${conversation.title}`);
     archive.setAttribute("aria-label", `Archive ${conversation.title}`);
-    item.addEventListener("click", () => {
-      setHistoryOpen(false);
-      els.sessionName.focus();
-      loadConversation(conversation.id).catch((error) => setConnection(error.message));
-    });
     rename.addEventListener("click", () => openRenameDialog(conversation));
     archive.addEventListener("click", () => archiveConversation(conversation.id));
     rows.append(row);
@@ -597,7 +617,7 @@ async function archiveConversation(conversationId) {
     });
     state.conversations = state.conversations.filter((item) => item.id !== conversationId);
     if (state.activeConversationId === conversationId && !state.loadingConversation) {
-      startDraftConversation();
+      closeConversation();
     }
     await loadConversations().catch(() => {});
   } catch (error) {
@@ -610,6 +630,7 @@ async function archiveConversation(conversationId) {
 
 async function loadConversation(conversationId) {
   const navigation = ++state.navigation;
+  els.historyError.hidden = true;
   state.loadingConversation = true;
   disconnectVoice();
   try {
@@ -618,7 +639,7 @@ async function loadConversation(conversationId) {
     if (state.activeConversationId !== conversationId) {
       els.input.value = "";
     }
-    state.activeConversationId = conversation.id;
+    setActiveConversation(conversation.id);
     state.messages = conversation.messages || [];
     selectInterview(conversation);
     setMaterials(conversation.materials || []);
@@ -626,6 +647,14 @@ async function loadConversation(conversationId) {
     renderConversationList();
     renderMessages();
     setConnection("Ready");
+    if (overlay.matches) setHistoryOpen(false);
+    els.sessionName.focus();
+  } catch (error) {
+    if (navigation !== state.navigation || !state.signedIn) return;
+    window.history.replaceState(null, "", conversationPath(state.activeConversationId));
+    els.historyError.textContent = error.message;
+    els.historyError.hidden = false;
+    setHistoryOpen(true);
   } finally {
     if (navigation === state.navigation) {
       state.loadingConversation = false;
@@ -634,11 +663,21 @@ async function loadConversation(conversationId) {
   }
 }
 
-function startDraftConversation(conversation = null) {
+function closeConversation() {
+  window.history.pushState(null, "", "/");
+  resetWorkspace();
+  setHistoryOpen(true);
+  (els.list.querySelector(".conversation-item[href]") || els.newConversation).focus();
+}
+
+els.closeConversation.addEventListener("click", closeConversation);
+
+function resetWorkspace(conversation = null) {
+  els.historyError.hidden = true;
   state.navigation += 1;
   state.loadingConversation = false;
   disconnectVoice();
-  state.activeConversationId = conversation?.id ?? null;
+  setActiveConversation(conversation?.id ?? null);
   state.messages = conversation?.messages || [];
   if (conversation) {
     state.conversations.unshift({ ...conversation, materials: undefined });
@@ -661,7 +700,7 @@ async function ensureConversation(navigation) {
     body: JSON.stringify({ title: "New conversation" }),
   });
   if (navigation !== state.navigation) return null;
-  state.activeConversationId = conversation.id;
+  setActiveConversation(conversation.id);
   state.messages = [];
   resetLiveMessages();
   renderConversationList();
@@ -1043,11 +1082,34 @@ function disconnectVoice(message = "Disconnected") {
 
 els.settingsLink.addEventListener("click", navigate);
 els.chatLink.addEventListener("click", navigate);
-window.addEventListener("popstate", () => {
-  const onLoginPage = ["/login", "/login/"].includes(window.location.pathname);
-  if (state.signedIn && onLoginPage) window.history.replaceState(null, "", "/");
-  if (!state.signedIn && !onLoginPage) window.history.replaceState(null, "", "/login");
+async function restorePage() {
+  if (!state.signedIn) {
+    requestSignIn();
+    return;
+  }
+  const path = currentChatPath();
+  if (path === "/settings") {
+    // Keep the return link intact across a settings refresh without fetching the transcript.
+    state.navigation += 1;
+    state.loadingConversation = false;
+    const returnId = window.history.state?.conversationId;
+    const previous = state.conversations.find((item) => item.id === returnId);
+    els.chatLink.href = conversationPath(previous?.id || state.activeConversationId);
+  } else {
+    const selected = state.conversations.find((item) => conversationPath(item.id) === path);
+    if (!selected) {
+      if (window.location.pathname !== "/") window.history.replaceState(null, "", "/");
+      resetWorkspace();
+    } else if (selected.id !== state.activeConversationId || state.loadingConversation) {
+      await loadConversation(selected.id);
+      if (!state.signedIn || path !== currentChatPath()) return;
+    }
+  }
   showPage(true);
+}
+
+window.addEventListener("popstate", () => {
+  if (els.sessionCheck.hidden) restorePage();
 });
 
 els.loginForm.addEventListener("submit", async (event) => {
@@ -1168,6 +1230,8 @@ function selectInterview(conversation) {
   if (finishDialog.open) finishDialog.close();
   lastAnswer.value = "";
   interview = conversation?.interview_type ? conversation : null;
+  els.chatPage.classList.toggle("no-selection", !conversation);
+  document.querySelector(".interview-grid").hidden = !conversation;
   const completed = Boolean(interview?.finished_at);
   els.chatPage.classList.toggle("report-open", completed);
   document.querySelector(".current-turn").hidden = completed;
@@ -1625,9 +1689,9 @@ setupForm.addEventListener("submit", async (event) => {
     });
     if (!setup.open || navigation !== state.navigation) return;
     setup.close();
-    setHistoryOpen(false);
+    if (overlay.matches) setHistoryOpen(false);
     state.typing = mode === "text";
-    startDraftConversation(conversation);
+    resetWorkspace(conversation);
     beginUploads(conversation.id, conversation.materials || [], files);
     const target = state.typing ? els.input : els.voice;
     (target.disabled ? els.sessionName : target).focus();
@@ -1709,27 +1773,29 @@ async function openSession() {
     els.modelEndpoints.append(option);
   }
   await loadConversations();
-  if (state.conversations[0]) await loadConversation(state.conversations[0].id);
-  else startDraftConversation();
   state.signedIn = state.ready = true;
   els.loginStatus.textContent = "";
   if (["/login", "/login/"].includes(window.location.pathname)) {
-    window.history.replaceState(null, "", state.returnAfterLogin);
+    const destination = window.history.state?.returnPath || "/";
+    window.history.replaceState(null, "", currentChatPath(destination));
   }
-  showPage(true);
+  await restorePage();
+  if (!state.signedIn) return;
   els.baseUrl.value = state.baseUrl;
   updateSettingsHelp();
   updateControls();
 }
 
 async function initialize() {
-  state.authConfig = await api("/api/auth-config");
   state.accessToken = savedAccessToken();
+  state.authConfig = await api("/api/auth-config");
   if (state.accessToken) await openSession();
   else requestSignIn();
 }
 
-showPage();
+const retrySession = els.sessionCheck.querySelector("button");
+retrySession.addEventListener("click", () => window.location.reload());
+
 initialize().catch((error) => {
   const { hostname, port, protocol, origin } = window.location;
   const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
@@ -1740,6 +1806,12 @@ initialize().catch((error) => {
     window.location.replace(appUrl.href);
     return;
   }
+  if (state.accessToken) {
+    els.sessionCheck.querySelector("span").textContent = "Couldn’t open Rehearse. Check your connection.";
+    retrySession.hidden = false;
+    return;
+  }
+  showPage();
   els.loginStatus.textContent = error.status === 404
     ? "Restart Rehearse to load Supabase sign-in."
     : error.message;

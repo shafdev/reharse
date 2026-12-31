@@ -154,6 +154,18 @@ def browser(origin="https://demo.test", *, token="reviewer-one"):
     )
 
 
+async def test_conversation_link_serves_the_app_and_keeps_messages_private(demo):
+    async with browser() as owner, browser(token="reviewer-two") as other:
+        res = await owner.post("/api/conversations", json={"title": "Private example"})
+        path = "/conversations/" + res.json()["id"]
+        page = await other.get(path)
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "Private example" not in page.text
+        assert (await other.get("/api" + path)).status_code == 404
+        assert (await owner.get("/api" + path)).status_code == 200
+
+
 async def test_text_history_follows_its_account_across_browsers(demo):
     keys, closed, _ = demo
     async with (

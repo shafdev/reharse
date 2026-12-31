@@ -187,6 +187,15 @@ input::placeholder, textarea::placeholder { color: #9a9db9; opacity: 1; }
 .mobile-menu { display: none; }
 
 /* The current turn and the session transcript share the same message stream. */
+#session-check {
+  display: grid;
+  min-height: 100svh;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  color: var(--muted);
+}
+.workspace.no-selection .session-line > :not(.mobile-menu) { display: none; }
 .workspace { margin-left: var(--rail); padding: clamp(24px, 3vw, 48px); }
 .interview-grid { max-width: 1210px; margin: auto; }
 .answer-heading, .composer-controls, .prompt h2 {
@@ -339,10 +348,13 @@ input::placeholder, textarea::placeholder { color: #9a9db9; opacity: 1; }
   font-size: 14px;
   font-weight: 500;
 }
+#close-conversation { margin-left: auto; width: 36px; height: 36px; color: var(--muted); }
+#close-conversation:hover { color: var(--text); }
 .session-line > svg { width: 18px; height: 18px; color: var(--lavender); }
 #session-name { font: inherit; letter-spacing: normal; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 [tabindex="-1"]:focus { outline: none; }
 #history-empty { padding: 12px 4px; }
+#history-error { color: #ffcc9e; font-size: 13px; }
 #message-input:disabled { opacity: .8; cursor: default; }
 .answer-heading h2 { flex: none; }
 #connection-state:empty { display: none; }
@@ -477,6 +489,7 @@ body:has(.interview-dialog[open]) { overflow: hidden; }
   .composer { min-height: 212px; }
   .transcript { height: clamp(340px, 60vh, 610px); }
   #transcript-link { display: inline-flex; flex: none; margin-left: auto; color: var(--lavender); }
+  #transcript-link:not([hidden]) + #close-conversation { margin-left: 0; }
 }
 @media (max-width: 780px) {
   body:not(.history-open) .history { display: none; }
@@ -485,6 +498,7 @@ body:has(.interview-dialog[open]) { overflow: hidden; }
   .workspace { margin-left: 0; padding: 20px 16px; }
   .mobile-menu { display: inline-flex; width: 36px; margin-left: -7px; }
   .session-line { font-size: 13px; margin-bottom: 17px; }
+  .session-line > svg { display: none; }
   .current-turn { gap: 16px; }
   input, #message-input { font-size: 16px; }
   .settings-page .settings-header { gap: 18px; }

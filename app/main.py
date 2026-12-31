@@ -65,6 +65,7 @@ app.include_router(test_router)
 frontend = Path(__file__).resolve().parent.parent / "frontend"
 
 
+@app.get("/conversations/{conversation_id}", include_in_schema=False)
 @app.get("/settings", include_in_schema=False)
 @app.get("/settings/", include_in_schema=False)
 @app.get("/login", include_in_schema=False)

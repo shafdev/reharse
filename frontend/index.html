@@ -5,10 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rehearse</title>
   <meta name="theme-color" content="#0f1020">
-  <link rel="stylesheet" href="/styles.css?v=14">
+  <link rel="stylesheet" href="/styles.css?v=15">
 </head>
-<body class="login-open">
-  <main class="login-page" id="login-page" aria-labelledby="login-title">
+<body>
+  <div id="session-check" role="status">
+    <span>Opening Rehearse…</span>
+    <button type="button" class="settings-button" hidden>Try again</button>
+  </div>
+  <main class="login-page" id="login-page" aria-labelledby="login-title" hidden>
     <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M7 6v12M12 2v20M17 5v14M22 9v6"/></svg>Rehearse</div>
     <header class="settings-header">
       <h1 id="login-title">Sign in</h1>
@@ -22,7 +26,7 @@
       <div class="settings-actions">
         <button id="sign-in" class="settings-button primary" type="submit" disabled>Sign in</button>
       </div>
-      <p id="login-status" class="subtle settings-status" role="status">Checking your session…</p>
+      <p id="login-status" class="subtle settings-status" role="status"></p>
     </form>
   </main>
 
@@ -52,23 +56,28 @@
           placeholder="Search conversations">
       </label>
       <h2>Conversations</h2>
+      <p id="history-error" class="subtle" role="alert" hidden></p>
       <ul id="conversation-list" class="conversation-list" aria-label="Conversations"></ul>
       <p id="history-empty" class="subtle" hidden></p>
     </div>
   </aside>
 
   <div id="history-shade" hidden></div>
-  <main class="workspace" id="chat-page" aria-label="Interview practice" hidden>
+  <main class="workspace no-selection" id="chat-page" aria-label="Interview practice" hidden>
     <header class="session-line">
       <button type="button" class="icon-button mobile-menu" aria-label="Open conversation history"
         aria-controls="chat-history" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
-      <h1 id="session-name" tabindex="-1">New conversation</h1>
+      <h1 id="session-name" tabindex="-1"></h1>
       <button type="button" id="session-files" aria-live="polite" aria-haspopup="dialog" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12 11 21a6 6 0 0 1-8-9l10-10a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L16 5"/></svg>
         <span></span>
       </button>
       <a href="#transcript-title" id="transcript-link">Transcript ↓</a>
+      <button type="button" id="close-conversation" class="icon-button" aria-label="Close conversation"
+        title="Close conversation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
     </header>
     <section id="interview-report" aria-labelledby="report-heading" hidden>
       <div class="report-header">
@@ -78,7 +87,7 @@
       <div id="report-body" aria-live="polite"></div>
       <button type="button" class="settings-button" id="retry-feedback" hidden>Retry feedback</button>
     </section>
-    <div class="interview-grid">
+    <div class="interview-grid" hidden>
       <div class="current-turn">
         <section class="panel prompt" aria-labelledby="prompt-title">
           <h2 id="prompt-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M7 6v12M12 2v20M17 5v14M22 9v6"/></svg>AI interviewer</h2>
@@ -163,10 +172,10 @@
 
   <template id="conversation-row">
     <li class="conversation-row">
-      <button class="conversation-item" type="button">
+      <a class="conversation-item">
         <strong></strong>
         <span></span>
-      </button>
+      </a>
       <button class="conversation-action rename-conversation" type="button" title="Rename conversation">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 4 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z"/></svg>
       </button>
@@ -251,6 +260,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/app.js?v=22"></script>
+  <script type="module" src="/app.js?v=25"></script>
 </body>
 </html>

@@ -131,7 +131,7 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
                 FROM messages m
                 WHERE m.conversation_id = c.id
             )
-        ORDER BY c.updated_at DESC
+        ORDER BY c.created_at DESC, c.id DESC
         """,
         user_id,
     )

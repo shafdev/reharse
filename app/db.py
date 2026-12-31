@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -110,6 +111,7 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
             c.user_id,
             c.title,
             c.interview_type,
+            c.finished_at,
             c.created_at,
             c.updated_at,
             c.archived_at,
@@ -139,7 +141,9 @@ async def list_conversations(user_id: str = "local") -> list[dict[str, Any]]:
 async def get_conversation(conversation_id: str, user_id: str = "local") -> dict[str, Any] | None:
     row = await pool().fetchrow(
         """
-        SELECT id, user_id, title, interview_type, created_at, updated_at, archived_at
+        SELECT id, user_id, title, interview_type, created_at, updated_at, archived_at,
+               finished_at, feedback,
+               COALESCE(feedback_started_at > NOW() - interval '2 minutes', false) AS reviewing
         FROM conversations
         WHERE id = $1 AND archived_at IS NULL
           AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
@@ -147,7 +151,12 @@ async def get_conversation(conversation_id: str, user_id: str = "local") -> dict
         UUID(conversation_id),
         user_id,
     )
-    return _row_to_dict(row) if row else None
+    if not row:
+        return None
+    conversation = _row_to_dict(row)
+    if conversation["feedback"]:
+        conversation["feedback"] = json.loads(conversation["feedback"])
+    return conversation
 
 
 async def update_conversation(
@@ -170,7 +179,8 @@ async def update_conversation(
             updated_at = NOW()
         WHERE id = $1
           AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
-        RETURNING id, user_id, title, created_at, updated_at, archived_at
+        RETURNING id, user_id, title, interview_type, finished_at, created_at,
+                  updated_at, archived_at
         """,
         UUID(conversation_id),
         user_id,
@@ -206,7 +216,7 @@ async def add_turn(
             owned_conversation = await conn.fetchval(
                 """
                 SELECT id FROM conversations
-                WHERE id = $1 AND archived_at IS NULL
+                WHERE id = $1 AND archived_at IS NULL AND finished_at IS NULL
                   AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
                 FOR UPDATE
                 """,
@@ -273,3 +283,52 @@ async def save_model_credential(owner: str, base_url: str, encrypted_key: bytes)
 
 async def delete_model_credential(owner: str) -> None:
     await pool().execute("DELETE FROM model_credentials WHERE user_id = $1", owner)
+
+
+async def finish_interview(cid: UUID, owner: str, answer: str) -> bool:
+    """Serialize against incoming turns and make repeat submissions idempotent."""
+    async with pool().acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            """SELECT finished_at FROM conversations
+               WHERE id = $1 AND archived_at IS NULL AND interview_type IS NOT NULL
+                 AND (user_id = $2 OR starts_with(user_id, $2 || ':')) FOR UPDATE""",
+            cid, owner,
+        )
+        if not row:
+            return False
+        if row["finished_at"] is not None:
+            return True
+        if answer:
+            await conn.execute(
+                """INSERT INTO messages (conversation_id, role, content, sequence)
+                   SELECT $1, 'user', $2, COALESCE(MAX(sequence), 0) + 1
+                   FROM messages WHERE conversation_id = $1""",
+                cid, answer,
+            )
+        await conn.execute(
+            "UPDATE conversations SET finished_at = NOW(), updated_at = NOW() WHERE id = $1", cid,
+        )
+    return True
+
+
+async def claim_review(cid: UUID, owner: str) -> datetime | None:
+    # A timestamp is both a lease and a token. A stale worker cannot replace a later report.
+    return await pool().fetchval(
+        """UPDATE conversations SET feedback_started_at = clock_timestamp()
+           WHERE id = $1 AND archived_at IS NULL AND finished_at IS NOT NULL
+             AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
+             AND feedback IS NULL AND (feedback_started_at IS NULL
+                 OR feedback_started_at <= NOW() - interval '2 minutes')
+           RETURNING feedback_started_at""",
+        cid, owner,
+    )
+
+
+async def complete_review(cid: UUID, owner: str, started: datetime, report: dict | None) -> bool:
+    return bool(await pool().fetchval(
+        """UPDATE conversations SET feedback = $4::jsonb, feedback_started_at = NULL
+           WHERE id = $1 AND feedback_started_at = $3 AND archived_at IS NULL
+             AND (user_id = $2 OR starts_with(user_id, $2 || ':'))
+           RETURNING id""",
+        cid, owner, started, json.dumps(report) if report is not None else None,
+    ))

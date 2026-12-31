@@ -1,3 +1,5 @@
+import { renderReport } from "./feedback.js?v=2";
+
 const ACCESS_TOKEN_STORAGE = "rehearse.supabase.access";
 
 const state = {
@@ -146,7 +148,7 @@ function updateControls() {
   els.baseUrl.disabled = els.keyInput.disabled = els.saveSettings.disabled = els.clearKey.disabled =
     !settingsAvailable || state.savingSettings;
   els.clearKey.hidden = !state.credentialId;
-  els.input.disabled = !keyAvailable || state.loadingConversation;
+  els.input.disabled = !keyAvailable || state.loadingConversation || Boolean(interview?.finished_at);
   updateComposer();
   if (!window.isSecureContext && state.signedIn) setConnection("Open Rehearse over HTTPS to use your API key.");
 }
@@ -162,6 +164,9 @@ function updateSendButton() {
 }
 
 function updateComposer() {
+  endInterview.hidden = !interview || Boolean(interview.finished_at);
+  endInterview.disabled = state.sending || state.loadingConversation || state.connecting;
+
   els.newConversation.disabled = state.sending || state.loadingConversation || state.finalizing;
   const connected = Boolean(state.ws && !state.connecting);
   const blocked = els.input.disabled || state.sending;
@@ -394,6 +399,10 @@ function messageNode(message) {
   if (existing) return existing.parentElement;
   const item = document.createElement("article");
   item.className = `message ${message.role}`;
+  if (message.id) {
+    item.id = "turn-" + message.id;
+    item.tabIndex = -1;
+  }
   const role = document.createElement("div");
   role.className = "role";
   role.textContent = message.role === "user" ? "You" : "AI interviewer";
@@ -542,7 +551,8 @@ function renderConversationList() {
     if (active) item.setAttribute("aria-current", "true");
     item.disabled = rename.disabled = archive.disabled = state.archiving.has(conversation.id);
     item.querySelector("strong").textContent = conversation.title;
-    item.querySelector("span").textContent = conversation.preview || "No messages yet";
+    item.querySelector("span").textContent = conversation.finished_at
+      ? "Interview feedback" : conversation.preview || "No messages yet";
     rename.setAttribute("aria-label", `Rename ${conversation.title}`);
     archive.setAttribute("aria-label", `Archive ${conversation.title}`);
     item.addEventListener("click", () => {
@@ -609,8 +619,9 @@ async function loadConversation(conversationId) {
       els.input.value = "";
     }
     state.activeConversationId = conversation.id;
-    setMaterials(conversation.materials || []);
     state.messages = conversation.messages || [];
+    selectInterview(conversation);
+    setMaterials(conversation.materials || []);
     resetLiveMessages();
     renderConversationList();
     renderMessages();
@@ -633,6 +644,7 @@ function startDraftConversation(conversation = null) {
     state.conversations.unshift({ ...conversation, materials: undefined });
     els.search.value = "";
   }
+  selectInterview(conversation);
   setMaterials(conversation?.materials || []);
   resetLiveMessages();
   els.input.value = "";
@@ -658,7 +670,7 @@ async function ensureConversation(navigation) {
 }
 
 async function sendTextMessage(content) {
-  if (els.send.disabled) return;
+  if (els.send.disabled || interview?.finished_at) return;
   const navigation = state.navigation;
   const credentialId = state.credentialId;
   const baseUrl = state.baseUrl;
@@ -722,7 +734,8 @@ function startMicStream(socket) {
   const source = state.micCtx.createMediaStreamSource(state.stream);
   const node = new AudioWorkletNode(state.micCtx, "pcm-processor");
   node.port.onmessage = (event) => {
-    if (state.ws === socket && !state.paused && !state.playingOpening && socket.readyState === WebSocket.OPEN) {
+    if (state.ws === socket && !state.paused && !state.playingOpening &&
+        !waitingForSpeech && socket.readyState === WebSocket.OPEN) {
       socket.send(event.data);
     }
   };
@@ -844,6 +857,7 @@ async function connectVoice(openingPlayback = null) {
     const url = new URL(`/ws/conversations/${conversationId}/voice`, window.location.href);
     url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
+    savedVoiceTurn = false;
     state.ws = socket;
     configureVoiceSocket(socket, credentialId, baseUrl, state.accessToken, Boolean(openingPlayback));
   } catch (error) {
@@ -866,6 +880,7 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakO
   socket.onmessage = async (event) => {
     if (state.ws !== socket) return;
     if (event.data instanceof ArrayBuffer) {
+      if (waitingForSpeech) return;
       state.audioQueue.push({ buffer: event.data, text: state.pendingText });
       state.pendingText = null;
       drainAudioQueue(socket);
@@ -873,6 +888,24 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakO
     }
 
     const msg = JSON.parse(event.data);
+    if (msg.type === "turn_saved") {
+      savedVoiceTurn = true;
+      savedInterviewerText = msg.text;
+      if (waitingForSpeech) {
+        prepareLastAnswer(els.input.value.trim());
+        return;
+      }
+    }
+    if (waitingForSpeech && msg.type === "finish_ready") {
+      const preview = state.liveUserMessage?.content;
+      const draft = msg.check_text && preview && preview !== "…" ? preview : msg.text;
+      prepareLastAnswer([els.input.value.trim(), draft].filter(Boolean).join(" "), msg.check_text);
+      return;
+    }
+    if (waitingForSpeech && (msg.type === "turn_error" || msg.type === "error")) {
+      prepareLastAnswer(finalDraft(), true);
+      return;
+    }
     if (msg.type === "sign_in_required") {
       requestSignIn("Sign in to continue.");
       return;
@@ -890,6 +923,7 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakO
       }
     }
     if (msg.type === "vad" && msg.event === "speech_started") {
+      savedVoiceTurn = false;
       els.voice.classList.add("speaking");
       if (!msg.continuation || !state.liveUserMessage) {
         resetLiveMessages();
@@ -905,6 +939,7 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakO
       setConnection("Finalizing");
     }
     if (msg.type === "interim") {
+      savedVoiceTurn = false;
       if (!state.liveUserMessage) state.liveUserMessage = startLiveMessage("user");
       updateMessage(state.liveUserMessage, msg.text || "…");
     }
@@ -976,12 +1011,14 @@ function configureVoiceSocket(socket, credentialId, baseUrl, accessToken, speakO
 
   socket.onclose = () => {
     accessToken = "";
-    if (state.ws === socket) disconnectVoice(errorMessage || "Disconnected");
+    if (state.ws === socket && waitingForSpeech) prepareLastAnswer(finalDraft(), true);
+    else if (state.ws === socket) disconnectVoice(errorMessage || "Disconnected");
   };
 }
 
 function disconnectVoice(message = "Disconnected") {
   const socket = state.ws;
+  savedVoiceTurn = false;
   state.paused = state.finalizing = false;
   // A disconnected partial turn was never saved to this conversation.
   if (state.liveUserMessage && !state.liveAssistantMessage) {
@@ -1106,6 +1143,207 @@ els.keyForm.addEventListener("submit", (event) => {
 els.clearKey.addEventListener("click", () => {
   if (!els.clearKey.disabled && state.credentialId) persistModelSettings(null);
 });
+
+// Finalize the transcript separately so evaluation failures can be retried.
+const finishDialog = document.getElementById("finish-dialog");
+const finishForm = document.getElementById("finish-form");
+const lastAnswer = document.getElementById("last-answer");
+const endInterview = document.getElementById("end-interview");
+const reportPanel = document.getElementById("interview-report");
+const retryFeedback = document.getElementById("retry-feedback");
+let interview = null;
+let waitingForSpeech = false;
+let savingFinish = false;
+let finishTimeout;
+let reviewPoll;
+let savedVoiceTurn = false;
+let savedInterviewerText = "";
+
+function selectInterview(conversation) {
+  clearTimeout(reviewPoll);
+  clearTimeout(finishTimeout);
+  waitingForSpeech = false;
+  savedVoiceTurn = false;
+  if (finishDialog.open) finishDialog.close();
+  lastAnswer.value = "";
+  interview = conversation?.interview_type ? conversation : null;
+  const completed = Boolean(interview?.finished_at);
+  els.chatPage.classList.toggle("report-open", completed);
+  document.querySelector(".current-turn").hidden = completed;
+  document.getElementById("saved-transcript").hidden = completed;
+  document.getElementById("transcript-link").hidden = completed;
+  document.getElementById("composer").hidden = completed;
+  reportPanel.hidden = !completed;
+  if (completed) latest.hidden = true;
+  document.getElementById("transcript-title").textContent = completed ? "Transcript" : "Live transcript";
+  if (completed) {
+    els.input.value = "";
+    window.scrollTo(0, 0);
+    renderReport(interview.feedback, state.messages,
+      interview.feedback || interview.reviewing ? "" : "Feedback is unavailable. Retry with your saved transcript.");
+    if (interview.reviewing && !interview.feedback) pollReport(interview);
+  } else {
+    document.getElementById("report-body").replaceChildren();
+  }
+  updateControls();
+}
+
+function pollReport(target) {
+  clearTimeout(reviewPoll);
+  reviewPoll = setTimeout(async () => {
+    if (target !== interview || target.feedback) return;
+    try {
+      const fresh = await api(`/api/conversations/${target.id}`);
+      if (target !== interview || target.feedback) return;
+      if (fresh.reviewing) return pollReport(target);
+      target.reviewing = false;
+      target.feedback = fresh.feedback;
+      renderReport(target.feedback, state.messages,
+        target.feedback ? "" : "The review stopped. Your answers are saved.");
+    } catch (error) {
+      if (target === interview) {
+        target.reviewing = false;
+        renderReport(null, state.messages, error.message);
+      }
+    }
+  }, 3000);
+}
+
+async function reviewInterview(target) {
+  if (target !== interview || target.feedback || target.reviewing) return;
+  target.reviewing = true;
+  renderReport(null, state.messages);
+  try {
+    const report = await api(`/api/conversations/${target.id}/feedback`, {
+      method: "POST",
+      headers: { "X-Rehearse-Credential": state.credentialId, "X-OpenAI-Base-URL": state.baseUrl },
+    });
+    if (target !== interview) return;
+    target.feedback = report;
+    renderReport(report, state.messages);
+  } catch (error) {
+    if (target !== interview) return;
+    if (error.status === 409 && error.message.includes("in progress")) pollReport(target);
+    else renderReport(null, state.messages, error.message);
+  } finally {
+    target.reviewing = false;
+  }
+}
+
+function setFinishBusy(busy) {
+  for (const element of finishForm.elements) element.disabled = busy;
+}
+
+function prepareLastAnswer(text, check = false) {
+  clearTimeout(finishTimeout);
+  waitingForSpeech = false;
+  if (savedVoiceTurn && savedInterviewerText && state.liveAssistantMessage) {
+    updateMessage(state.liveAssistantMessage, savedInterviewerText);
+  }
+  disconnectVoice("Ready");
+  lastAnswer.value = text;
+  const include = Boolean(text || check);
+  lastAnswer.hidden = document.getElementById("last-label").hidden = !include;
+  document.getElementById("discard-answer").hidden = !include;
+  document.getElementById("confirm-end").textContent = include ? "Submit and finish" : "End interview";
+  document.getElementById("finish-note").textContent = check
+    ? "We couldn’t confirm the full recording. Correct your final answer or discard it."
+    : include ? "Review this answer before saving it. You won’t get another question."
+      : "This closes the transcript and requests feedback from your selected AI provider.";
+  setFinishBusy(false);
+  if (include) lastAnswer.focus();
+  else document.getElementById("confirm-end").focus();
+}
+
+function finalDraft() {
+  const words = state.liveUserMessage?.content;
+  const spoken = words && words !== "…" && !state.liveAssistantMessage && !savedVoiceTurn
+    ? words : "";
+  return [els.input.value.trim(), spoken].filter(Boolean).join(" ");
+}
+
+endInterview.addEventListener("click", () => {
+  if (!interview || interview.finished_at || endInterview.disabled || finishDialog.open) return;
+  document.getElementById("finish-error").hidden = true;
+  finishDialog.showModal();
+  if (state.ws?.readyState !== WebSocket.OPEN || savedVoiceTurn || state.playingOpening) {
+    prepareLastAnswer(finalDraft());
+    return;
+  }
+  waitingForSpeech = true;
+  setFinishBusy(true);
+  lastAnswer.hidden = document.getElementById("last-label").hidden = true;
+  document.getElementById("finish-note").textContent = "Finishing transcription…";
+  for (const track of state.stream.getAudioTracks()) track.enabled = false;
+  stopPlayback();
+  state.ws.send(JSON.stringify({ type: "finish" }));
+  finishTimeout = setTimeout(() => {
+    if (waitingForSpeech) prepareLastAnswer(finalDraft(), true);
+  }, 15000);
+});
+
+function keepInterview() {
+  if (savingFinish || waitingForSpeech) return;
+  if (!lastAnswer.hidden) {
+    state.typing = true;
+    els.input.value = lastAnswer.value;
+  }
+  finishDialog.close();
+  updateControls();
+  (state.typing ? els.input : els.voice).focus();
+}
+document.getElementById("keep-interview").addEventListener("click", keepInterview);
+finishDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  keepInterview();
+});
+finishForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (savingFinish || waitingForSpeech || !interview || interview.finished_at) return;
+  const selected = interview;
+  const discard = event.submitter?.value === "discard";
+  const answer = lastAnswer.hidden || discard ? "" : lastAnswer.value.trim();
+  const errorBox = document.getElementById("finish-error");
+  if (answer.length > lastAnswer.maxLength) {
+    errorBox.hidden = false;
+    errorBox.textContent = "Shorten your final answer to 32,000 characters or fewer.";
+    return;
+  }
+  if (!lastAnswer.hidden && !answer && !discard) {
+    errorBox.hidden = false;
+    errorBox.textContent = "Enter your answer or choose Discard draft and finish.";
+    return;
+  }
+  savingFinish = true;
+  setFinishBusy(true);
+  errorBox.hidden = true;
+  try {
+    const saved = await api(`/api/conversations/${selected.id}/finish`, {
+      method: "POST", body: JSON.stringify({ answer }),
+    });
+    if (interview !== selected) return;
+    els.input.value = "";
+    state.messages = saved.messages;
+    resetLiveMessages();
+    renderMessages();
+    selectInterview(saved);
+    setMaterials([]);
+    document.getElementById("report-heading").focus();
+    loadConversations().catch(() => {});
+    if (!saved.feedback && !saved.reviewing) reviewInterview(saved);
+  } catch (error) {
+    if (selected === interview) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    }
+  } finally {
+    savingFinish = false;
+    setFinishBusy(false);
+  }
+});
+retryFeedback.addEventListener("click", () => reviewInterview(interview));
+
+
 const setup = document.getElementById("interview-dialog");
 const setupForm = document.getElementById("interview-form");
 const setupHeading = document.getElementById("interview-heading");
@@ -1131,7 +1369,7 @@ function setMaterials(files) {
   const ready = files.filter((item) => item.status === "ready").length;
   const failed = files.filter((item) => item.status === "failed").length;
   const pending = files.length - ready - failed;
-  sessionFiles.hidden = !files.length && !(conversationId && state.conversations.some(
+  sessionFiles.hidden = Boolean(interview?.finished_at) || !files.length && !(conversationId && state.conversations.some(
     (item) => item.id === conversationId && item.interview_type
   ));
   const label = sessionFiles.querySelector("span");
@@ -1422,7 +1660,7 @@ els.voice.addEventListener("click", () => {
 els.composer.addEventListener("submit", (event) => {
   event.preventDefault();
   const content = els.input.value.trim();
-  if (state.typing && content) sendTextMessage(content);
+  if (state.typing && content && !interview?.finished_at) sendTextMessage(content);
 });
 els.cancelRename.addEventListener("click", () => els.renameDialog.close());
 els.renameDialog.addEventListener("cancel", (event) => {

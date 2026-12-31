@@ -62,6 +62,7 @@ async def edit(conversation_id: UUID, changes: MaterialChanges, owner: Owner) ->
     async with db.pool().acquire() as conn, conn.transaction():
         found = await conn.fetchval(
             """SELECT id FROM conversations WHERE id = $1 AND archived_at IS NULL
+               AND finished_at IS NULL
                AND (user_id = $2 OR starts_with(user_id, $2 || ':')) FOR UPDATE""",
             conversation_id, owner,
         )
@@ -86,7 +87,8 @@ async def edit(conversation_id: UUID, changes: MaterialChanges, owner: Owner) ->
 async def upload(conversation_id: UUID, file_id: UUID, request: Request, owner: Owner) -> dict:
     row = await db.pool().fetchrow(
         """SELECT m.size, m.status FROM interview_materials m JOIN conversations c
-           ON c.id = m.conversation_id WHERE c.id = $1 AND m.id = $2 AND c.archived_at IS NULL
+           ON c.id = m.conversation_id WHERE c.id = $1 AND m.id = $2
+           AND c.archived_at IS NULL AND c.finished_at IS NULL
            AND (c.user_id = $3 OR starts_with(c.user_id, $3 || ':'))""",
         conversation_id, file_id, owner,
     )
@@ -105,7 +107,8 @@ async def upload(conversation_id: UUID, file_id: UUID, request: Request, owner: 
         """UPDATE interview_materials m SET status = 'processing', source = $4, error = NULL,
                   updated_at = now()
            FROM conversations c WHERE m.conversation_id = c.id AND c.id = $1 AND m.id = $2
-             AND c.archived_at IS NULL AND (c.user_id = $3 OR starts_with(c.user_id, $3 || ':'))
+             AND c.archived_at IS NULL AND c.finished_at IS NULL
+             AND (c.user_id = $3 OR starts_with(c.user_id, $3 || ':'))
              AND m.status IN ('uploading', 'failed') RETURNING m.id""",
         conversation_id, file_id, owner, bytes(data),
     )

@@ -51,3 +51,7 @@ CREATE TABLE IF NOT EXISTS interview_materials (
 CREATE INDEX IF NOT EXISTS idx_materials_interview ON interview_materials (conversation_id);
 CREATE INDEX IF NOT EXISTS idx_materials_pending ON interview_materials (updated_at)
     WHERE status IN ('uploading', 'processing');
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS feedback JSONB;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS feedback_started_at TIMESTAMPTZ;

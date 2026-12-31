@@ -504,3 +504,121 @@ body:has(.interview-dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none; }
 }
+
+/* Interview completion and transcript-linked feedback */
+#end-interview {
+  margin-left: auto;
+  padding: 9px 12px;
+  color: #d5d1e7;
+  font-size: 13px;
+  border: 1px solid #40415e;
+  border-radius: 10px;
+}
+#end-interview:hover, .finish-actions button:hover { background: #302f4d; }
+#finish-dialog {
+  width: min(92vw, 500px);
+  max-height: 92svh;
+  overflow: auto;
+  margin: auto;
+  color: var(--text);
+}
+#finish-dialog::backdrop { background: #060716b8; }
+#finish-form { display: grid; gap: 14px; }
+#finish-note, #finish-error { color: var(--muted); font-size: 14px; }
+#finish-error { color: #ffcc9e; }
+#last-answer { resize: vertical; min-height: 95px; padding: 12px; width: 100%; }
+.finish-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.finish-actions button { padding: 10px 12px; font-size: 13px; border-radius: 9px; }
+#discard-answer { color: #ffc6bc; }
+@media (max-width: 560px) {
+  #end-interview { font-size: 12px; padding: 8px; }
+  .composer-controls:has(#end-interview:not([hidden])) { flex-wrap: wrap; }
+  .finish-actions { justify-content: flex-start; }
+  #session-files, #transcript-link { font-size: 12px; }
+}
+
+/* Completed interviews use the score and coaching layout from the feedback mockup. */
+.report-open .interview-grid { display: block; min-height: 0; }
+.report-open .transcript { height: clamp(340px, 67vh, 720px); margin-top: 22px; }
+.report-open .session-line { margin-bottom: 12px; }
+#interview-report { max-width: 1210px; margin: auto; overflow-wrap: anywhere; }
+.report-header, .report-actions, .skill-label, .coaching h3, .coaching h4 {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+}
+.report-header { margin-bottom: clamp(16px, 2vw, 25px); justify-content: space-between; }
+#report-heading { font: 600 clamp(27px, 3vw, 37px)/1.2 var(--heading); letter-spacing: -1.2px; }
+#report-coverage, #report-body small { font-size: 13px; color: var(--muted); }
+.report-pair { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+#report-body h3, #report-body h4 { font: 600 19px/1.3 var(--heading); margin: 0; letter-spacing: -.4px; }
+#report-body h4 { font-size: 16px; }
+#report-body p, #report-body blockquote { margin: 0; line-height: 1.6; white-space: pre-wrap; }
+#report-body summary { cursor: pointer; }
+.score-panel { display: grid; gap: 15px; }
+.score-panel h3, #report-body .points { text-align: center; }
+.score-ring {
+  display: grid; place-items: center; justify-self: center;
+  width: 164px; aspect-ratio: 1; border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--progress), #343653 0);
+}
+.score-ring strong {
+  display: grid; place-items: center; width: 80%; aspect-ratio: 1; border-radius: 50%;
+  background: var(--card); font: 600 40px/1 var(--heading); letter-spacing: -1.6px;
+}
+#report-body .points { font-size: 14px; color: #e5e3f9; }
+.score-help { font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--rule); padding-bottom: 15px; }
+.score-help summary { color: var(--lavender); text-align: center; }
+.score-help p, .skill p, .skill blockquote { margin-top: 9px !important; }
+.skill { font-size: 14px; }
+.skill summary { display: grid; gap: 8px; }
+.skill-label { justify-content: space-between; gap: 4px; }
+.skill-label strong { font-weight: 520; }
+.skill-label strong::after { content: " ›"; color: var(--muted); }
+.skill[open] strong::after { content: " ↓"; }
+.skill-label > span { font-size: 13px; font-weight: 600; }
+.skill-track { height: 8px; border-radius: 6px; background: #343653; overflow: hidden; }
+.skill-track span { display: block; height: 100%; border-radius: inherit; background: #ffbf69; }
+.skill-track .high { background: var(--mint); }
+.skill p, .skill blockquote { color: var(--muted); }
+.skill blockquote { padding-left: 10px; border-left: 2px solid var(--lavender); }
+.coaching { display: grid; gap: 15px; }
+.coaching h3, .coaching h4 { justify-content: space-between; }
+.report-win, .report-change { display: grid; gap: 9px; padding: 17px 19px; border-radius: 14px; }
+.report-win { background: #163731; }
+.report-win h3 { color: var(--mint); }
+.report-change { background: #372e25; }
+.report-change h4 { color: #ffcb81; }
+.report-change blockquote { color: #e4d6c7; border-left: 2px solid #aa895a; padding-left: 12px; font-size: 14px; }
+.coaching p { font-size: 15px; color: #f1effa; }
+#report-body .report-link { font-size: 13px; font-weight: 540; color: var(--lavender); }
+.report-change .report-link, .report-win .report-link { color: inherit !important; }
+.report-link:hover, .coaching summary:hover { text-decoration: underline; }
+.coaching details { font-size: 13px; color: #e9dffc; }
+.coaching details > :not(summary) { display: block; margin-top: 10px !important; }
+.coaching-detail summary { color: #ffd69d; }
+.sample-rewrite { padding: 13px 15px; border-radius: 10px; background: var(--field); }
+.sample-rewrite summary { color: var(--lavender); font-weight: 550; }
+.report-actions { margin-top: 20px; justify-content: flex-end; }
+.report-status { display: grid; justify-items: start; gap: 12px; }
+.report-status p:first-child { font: 600 20px/1.35 var(--heading); }
+.message:focus { outline: 2px solid var(--lavender); outline-offset: 5px; border-radius: 6px; }
+@media (max-width: 940px) {
+  .report-pair { grid-template-columns: minmax(226px, 1fr) minmax(0, 1.6fr); gap: 15px; }
+  .report-pair .panel { padding: 18px; }
+  .score-ring { width: 138px; }
+  .score-ring strong { font-size: 33px; }
+}
+@media (max-width: 725px) {
+  .report-pair { grid-template-columns: minmax(0, 1fr); }
+  .score-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .score-panel > :not(.skill), .score-panel .skill[open] { grid-column: 1 / -1; }
+  .report-actions { justify-content: flex-start; gap: 8px; }
+  .report-actions button { padding: 0 14px; font-size: 13px; min-height: 40px; }
+  .skill { font-size: 13px; }
+  .report-change, .report-win { padding: 14px; }
+}
+@media (max-width: 465px) {
+  .score-panel { grid-template-columns: minmax(0, 1fr); }
+  .report-header { gap: 5px; }
+  #report-coverage { flex-basis: 100%; }
+  .report-actions button { flex: auto; }
+}

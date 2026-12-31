@@ -11,6 +11,40 @@ Rehearse is a voice and text chat app for interview practice. FastAPI serves the
 
 Settings offers OpenAI, DeepSeek, and any additional endpoints configured by the server operator. Set `OPENAI_BASE_URL` and `OPENAI_MODEL` to choose the default. Add other OpenAI-compatible endpoints with `OPENAI_ENDPOINT_MODELS`, a JSON object mapping base URLs to model IDs. The server checks the selected URL before forwarding the key.
 
+## End an interview and review your answers
+
+Select **End interview** in a voice or text interview. Review any final draft or speech
+transcription, submit or discard it, or choose **Continue** to keep practising. Completing
+the interview makes the transcript read-only. Each review sends the questions and answers
+to your selected model provider using the saved credential. The evaluator gets neither raw
+audio nor attached documents. This is an assessment of the transcript, including any
+transcription errors. The app cannot independently verify model judgments or suggested rewrites.
+
+Each preset has four criteria with four levels each. An assessed criterion must cite a
+verbatim excerpt from your answer. Click an answer link to jump to the transcript. Criteria
+without evidence are excluded. Reopening the result from history reuses the saved report.
+**Retry feedback** makes a new attempt after failure. An empty interview needs no model call.
+The configured provider must support chat completions with JSON object output.
+
+The overall practice score appears after at least two substantive answers and three
+assessed criteria. Rehearse divides the points earned by the maximum available on the
+assessed criteria and rounds once to a whole percentage. Each criterion counts equally.
+For example, 3 + 2 + 2 + 2 gives 9 out of 16, or 56%. A criterion with too little
+evidence is excluded. Expand a criterion to see the four levels, rationale and evidence.
+The practice score is an AI estimate based on the transcript. It does not predict a hiring
+decision. Set `SHOW_OVERALL_FEEDBACK_SCORE=false` to hide the percentage. The display
+setting applies to saved reports too. Existing grades are preserved.
+
+### Checking the scoring rubric
+
+The opt-in calibration test uses three synthetic answer pairs per interview type and repeats
+each pair three times. Running it makes **36 billable requests** using the server's configured
+`OPENAI_BASE_URL`, `OPENAI_MODEL` and `OPENAI_API_KEY`. Run
+`RUN_FEEDBACK_CALIBRATION=1 python -m pytest -s tests/test_feedback_calibration.py`
+only with an approved test endpoint. It checks that the examples improve in order and that
+each rating varies by at most one point across runs. Compare the outputs with your own ratings
+when checking how well the evaluator matches your expectations. These synthetic checks alone do not establish grading accuracy.
+
 ## Interview materials
 
 Attach up to five PDF, DOCX, Markdown or UTF-8 text files in **New interview**.

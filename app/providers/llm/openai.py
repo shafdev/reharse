@@ -52,6 +52,15 @@ class OpenAILLMProvider(LLMProvider):
     async def aclose(self) -> None:
         await self.client.close()
 
+    async def review_interview(self, messages: list[dict]) -> str:
+        """One billable attempt per claim. Only an explicit retry can make another."""
+        single_call = self.client.with_options(max_retries=0, timeout=75)
+        response = await single_call.chat.completions.create(
+            model=self.model, messages=messages, response_format={"type": "json_object"},
+            temperature=0,
+        )
+        return response.choices[0].message.content or ""
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=5),

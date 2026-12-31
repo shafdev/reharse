@@ -149,6 +149,10 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 })
                 await websocket.close(code=1008)
                 return
+        if conversation and conversation.get("finished_at"):
+            await websocket.send_json({"type": "error", "message": "This interview has ended."})
+            await websocket.close(code=1008)
+            return
         opening = None
         if speak_opening and conversation.get("interview_type"):
             messages = await db.get_messages(conversation_id, user_id=owner)
@@ -185,6 +189,7 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
     session: STTSession | None = None
     segments: list[str] = []
     paused = False
+    finishing = False
     speech_start = 0.0
     finalize_at: float | None = None
     tick_counter = 0
@@ -232,7 +237,19 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 except (TypeError, ValueError):
                     ctrl = None
                 action = ctrl.get("type") if isinstance(ctrl, dict) else None
-                if action == "pause" and finalize_at is None:
+                if action == "finish":
+                    # Flush speech without starting another AI turn. The browser lets
+                    # the candidate correct the final words before sealing the transcript.
+                    finishing = True
+                    if session is None:
+                        await websocket.send_json({
+                            "type": "finish_ready", "text": " ".join(segments),
+                        })
+                        return
+                    if finalize_at is None:
+                        session.stop()
+                        finalize_at = time.monotonic() + 10
+                elif action == "pause" and finalize_at is None:
                     paused = True
                     # Close the provider stream so a long pause cannot time out
                     # and submit the turn. Keep the finalized words for resume.
@@ -264,7 +281,8 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
 
             now = time.monotonic()
             if session is not None and finalize_at is None and (
-                event == "speech_ended" or now - speech_start >= settings.max_answer_duration_seconds
+                event == "speech_ended"
+                or now - speech_start >= settings.max_answer_duration_seconds
             ):
                 session.stop()
                 finalize_at = now + 10
@@ -304,6 +322,12 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                     finalize_at = None
                     vad.reset()
                     final_transcript = " ".join(segments)
+                    if finishing:
+                        await websocket.send_json({
+                            "type": "finish_ready", "text": final_transcript,
+                            "check_text": bool(error or not final_transcript),
+                        })
+                        return
                     if paused and not error:
                         if final_transcript:
                             await websocket.send_json({"type": "interim", "text": final_transcript})
@@ -344,11 +368,13 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 saved = await db.add_turn(conversation_id, owner, final_transcript, response_text)
                 if saved is None:
                     await websocket.send_json({
-                        "type": "turn_error", "message": "This conversation is no longer available.",
+                        "type": "turn_error",
+                        "message": "This conversation is no longer available.",
                     })
                     await websocket.close(code=1008)
                     return
 
+                await websocket.send_json({"type": "turn_saved", "text": response_text})
                 # ── Stage 4: Sequential TTS — one sentence at a time ────────
                 # Split the full response into sentences, synthesize each one,
                 # send text+audio pairs so the browser can show each sentence
@@ -372,7 +398,8 @@ async def vad_gcp_tts_test(websocket: WebSocket, conversation_id: str | None = N
                 await websocket.send_json({
                     "type": "tts_stream_end",
                     "total_chunks": chunk_index,
-                    **({"audio_incomplete": True, "text": response_text} if audio_incomplete else {}),
+                    **({"audio_incomplete": True, "text": response_text}
+                       if audio_incomplete else {}),
                 })
 
             # Periodic tick: send VAD state to browser ~every 0.5s for the

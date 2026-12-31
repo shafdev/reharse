@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rehearse</title>
   <meta name="theme-color" content="#0f1020">
-  <link rel="stylesheet" href="/styles.css?v=12">
+  <link rel="stylesheet" href="/styles.css?v=14">
 </head>
 <body class="login-open">
   <main class="login-page" id="login-page" aria-labelledby="login-title">
@@ -70,6 +70,14 @@
       </button>
       <a href="#transcript-title" id="transcript-link">Transcript ↓</a>
     </header>
+    <section id="interview-report" aria-labelledby="report-heading" hidden>
+      <div class="report-header">
+        <h2 id="report-heading" tabindex="-1">Your feedback</h2>
+        <span id="report-coverage"></span>
+      </div>
+      <div id="report-body" aria-live="polite"></div>
+      <button type="button" class="settings-button" id="retry-feedback" hidden>Retry feedback</button>
+    </section>
     <div class="interview-grid">
       <div class="current-turn">
         <section class="panel prompt" aria-labelledby="prompt-title">
@@ -102,11 +110,12 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15.5h8"/></svg>
               <svg class="return-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
             </button>
+            <button type="button" id="end-interview" aria-haspopup="dialog" hidden>End interview</button>
           </div>
         </form>
       </div>
 
-      <section class="panel transcript" aria-labelledby="transcript-title">
+      <section class="panel transcript" id="saved-transcript" aria-labelledby="transcript-title">
         <h2 id="transcript-title" tabindex="-1">Live transcript</h2>
         <div id="messages" class="messages" role="log" tabindex="0" aria-label="Conversation transcript" hidden>
           <div id="transcript-entries"></div>
@@ -173,6 +182,21 @@
     </button>
   </template>
 
+  <dialog id="finish-dialog" class="panel" aria-labelledby="finish-heading">
+    <form id="finish-form">
+      <h2 id="finish-heading">End interview?</h2>
+      <p id="finish-note" role="status"></p>
+      <label for="last-answer" id="last-label" hidden>Final answer</label>
+      <textarea rows="5" id="last-answer" hidden maxlength="32000"></textarea>
+      <p id="finish-error" role="alert" hidden></p>
+      <div class="finish-actions">
+        <button id="keep-interview" type="button">Continue</button>
+        <button type="submit" value="discard" id="discard-answer" hidden>Discard draft and finish</button>
+        <button type="submit" value="save" id="confirm-end" class="settings-button primary">End interview</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="interview-dialog" aria-labelledby="interview-heading" class="panel interview-dialog">
     <form id="interview-form">
       <h2 id="interview-heading" tabindex="-1" autofocus>New interview</h2>
@@ -227,6 +251,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/app.js?v=19"></script>
+  <script type="module" src="/app.js?v=21"></script>
 </body>
 </html>

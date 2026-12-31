@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import aclosing
 from typing import Annotated
@@ -7,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
 from .. import db, materials
+from ..feedback import display_report, evaluation_request, verified_report
 from ..interviews import InterviewType
 from ..materials import MAX_FILES, Material
 from ..providers.llm.openai import OpenAILLMProvider, model_error
@@ -56,6 +58,8 @@ async def get_conversation(conversation_id: UUID, owner: AccountOwner) -> dict:
         raise HTTPException(status_code=404, detail="Conversation not found")
     conversation["messages"] = await db.get_messages(str(conversation_id), user_id=owner)
     conversation["materials"] = await materials.list_files(conversation_id, owner)
+    if conversation.get("feedback"):
+        conversation["feedback"] = display_report(conversation["feedback"])
     return conversation
 
 
@@ -92,6 +96,9 @@ async def send_chat_message(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    if conversation.get("finished_at"):
+        raise HTTPException(409, "This interview has ended.")
+
     llm_messages = await build_turn(conversation, owner, payload.content, SYSTEM_PROMPT)
     try:
         async with aclosing(
@@ -112,3 +119,71 @@ async def send_chat_message(
         "conversation": await db.get_conversation(str(conversation_id), user_id=owner),
         "messages": messages,
     }
+
+
+class FinishInterview(BaseModel):
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, max_length=32000)] = ""
+
+
+@router.post("/{conversation_id}/finish")
+async def finish_interview(
+    conversation_id: UUID, payload: FinishInterview, owner: AccountOwner,
+) -> dict:
+    if not await db.finish_interview(conversation_id, owner, payload.answer):
+        raise HTTPException(404, "Interview not found")
+    return await get_conversation(conversation_id, owner)
+
+
+@router.post("/{conversation_id}/feedback")
+async def generate_feedback(
+    conversation_id: UUID,
+    owner: AccountOwner,
+    credential_id: Annotated[str | None, Header(alias="X-Rehearse-Credential")] = None,
+    supplied_key: Annotated[str | None, Header(alias="X-OpenAI-API-Key")] = None,
+    base_url: Annotated[str | None, Header(alias="X-OpenAI-Base-URL")] = None,
+) -> dict:
+    current = await db.get_conversation(str(conversation_id), user_id=owner)
+    if not current or not current.get("interview_type"):
+        raise HTTPException(404, "Interview not found")
+    if not current.get("finished_at"):
+        raise HTTPException(409, "End the interview before requesting feedback.")
+    if current.get("feedback"):
+        return display_report(current["feedback"])
+    started = await db.claim_review(conversation_id, owner)
+    if not started:
+        latest = await db.get_conversation(str(conversation_id), user_id=owner)
+        if latest and latest.get("feedback"):
+            return display_report(latest["feedback"])
+        raise HTTPException(409, "Feedback is already in progress. Reopen the interview shortly.")
+    try:
+        transcript = await db.get_messages(str(conversation_id), user_id=owner)
+        topic = current["interview_type"]
+        model, raw = None, None
+        if any(message["role"] == "user" for message in transcript):
+            model_key, endpoint, model = await resolve_model_credentials(
+                owner, credential_id, supplied_key, base_url,
+            )
+            request = evaluation_request(topic, transcript)
+            try:
+                async with asyncio.timeout(85), aclosing(
+                    OpenAILLMProvider(api_key=model_key, base_url=endpoint, model=model)
+                ) as llm:
+                    raw = await llm.review_interview(request)
+            except Exception as exc:
+                logger.warning("Feedback request failed (%s)", type(exc).__name__)
+                status, message = model_error(exc)
+                raise HTTPException(status, message) from None
+        try:
+            report = verified_report(topic, transcript, raw, model)
+        except ValueError:
+            raise HTTPException(
+                502, "The evaluator returned an invalid report. Retry feedback.",
+            ) from None
+        if not await db.complete_review(conversation_id, owner, started, report):
+            raise HTTPException(
+                409, "This interview changed. Open it again to see the latest report.",
+            )
+        return display_report(report)
+    except (Exception, asyncio.CancelledError):
+        await db.complete_review(conversation_id, owner, started, None)
+        raise

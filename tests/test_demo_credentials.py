@@ -207,17 +207,25 @@ async def test_text_history_follows_its_account_across_browsers(demo):
         assert (await first.get(path)).json()["title"] == "Demo conversation"
 
 
-async def voice_request(conversation_id, key=None, origin="https://demo.test", *, pause=False, playback_done=False):
+async def voice_request(
+    conversation_id, key=None, origin="https://demo.test", *,
+    pause=False, playback_done=False, finish=False,
+):
     incoming = [{"type": "websocket.connect"}]
     if key is not None:
         incoming.append({"type": "websocket.receive", "text": json.dumps(key)})
         incoming.append({"type": "websocket.receive", "bytes": b"mock PCM"})
+        if finish:
+            if pause:
+                incoming.append({"type": "websocket.receive", "text": '{"type":"pause"}'})
+                incoming.append({"type": "websocket.receive", "bytes": b"mock silence"})
+            incoming.append({"type": "websocket.receive", "text": '{"type":"finish"}'})
         if playback_done:
             incoming.extend([
                 {"type": "websocket.receive", "text": '{"type":"tts_playback_done"}'},
                 {"type": "websocket.receive", "bytes": b"mock PCM"},
             ])
-        if pause:
+        if pause and not finish:
             incoming.extend([
                 {"type": "websocket.receive", "text": '{"type":"pause"}'},
                 {"type": "websocket.receive", "bytes": b"mock silence"},
@@ -626,3 +634,22 @@ async def test_new_interview_setup(demo):
             headers={"X-OpenAI-API-Key": "demo-key"},
         )
         assert result.status_code == 200
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_finish_during_speech_flushes_last_words_without_a_follow_up(
+    demo, mock_voice, paused,
+):
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={"interview_type": InterviewType.PROJECT})
+        cid = created.json()["id"]
+        auth = {
+            "type": "model_key", "key": "valid-demo-key", "access_token": "reviewer-one",
+            "base_url": "https://api.openai.com/v1",
+        }
+        events = await voice_request(cid, auth, finish=True, pause=paused)
+        updates = [json.loads(event["text"]) for event in events if "text" in event]
+        assert updates[-1]["type"] == "finish_ready"
+        assert updates[-1]["text"] == "Spoken message"
+        assert not any(row["type"] == "llm_start" for row in updates)
+        assert len((await client.get(f"/api/conversations/{cid}")).json()["messages"]) == 1

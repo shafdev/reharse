@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     llm_provider: str = "openai"
 
     # ── Cross-session memory ──────────────────────────────────────────────────
+    show_overall_feedback_score: bool = True
     summary_model: str = "gpt-4o-mini"   # cheaper model for conversation summaries
     memory_window_size: int = 20         # max raw messages before summarization
 

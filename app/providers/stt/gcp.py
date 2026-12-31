@@ -39,7 +39,9 @@ class GCPSTTProvider(STTProvider):
     def _get_config(self, domain: str) -> speech.RecognitionConfig:
         """Build recognition config with domain-specific phrase hints."""
         phrases = {
-            "swe": ["Kubernetes", "API", "SQL", "Kafka", "Redis", "microservices", "REST", "GraphQL"],
+            "swe": [
+                "Kubernetes", "API", "SQL", "Kafka", "Redis", "microservices", "REST", "GraphQL",
+            ],
             "ml": ["PyTorch", "TensorFlow", "gradient descent", "transformers", "backpropagation"],
             "data": ["ETL", "Spark", "Flink", "window functions", "data warehouse"],
         }.get(domain, [])
@@ -81,10 +83,9 @@ class GCPSTTProvider(STTProvider):
                     if result.alternatives:
                         parts.append(result.alternatives[0].transcript)
                 transcript = " ".join(parts)
-                logger.info(f"STT result: '{transcript[:80]}'")
                 return transcript
             except Exception as e:
-                logger.error(f"GCP STT error: {e}", exc_info=True)
+                logger.error("GCP STT error (%s)", type(e).__name__)
                 return ""
 
         loop = asyncio.get_running_loop()
@@ -96,7 +97,9 @@ class GCPSTTProvider(STTProvider):
 
     def _get_streaming_config(self, domain: str) -> speech.StreamingRecognitionConfig:
         phrases = {
-            "swe": ["Kubernetes", "API", "SQL", "Kafka", "Redis", "microservices", "REST", "GraphQL"],
+            "swe": [
+                "Kubernetes", "API", "SQL", "Kafka", "Redis", "microservices", "REST", "GraphQL",
+            ],
             "ml": ["PyTorch", "TensorFlow", "gradient descent", "transformers", "backpropagation"],
             "data": ["ETL", "Spark", "Flink", "window functions", "data warehouse"],
         }.get(domain, [])
@@ -140,7 +143,7 @@ class StreamingSession:
     def start(self) -> None:
         """Start the background thread that opens the GCP streaming session."""
         self._thread.start()
-        logger.info("STT streaming session started")
+        logger.debug("STT streaming session started")
 
     def feed(self, chunk: bytes) -> None:
         """Push one audio chunk into the GCP stream."""
@@ -152,7 +155,7 @@ class StreamingSession:
         if not self._stopped:
             self._stopped = True
             self._audio_q.put(None)
-            logger.info("STT streaming session stopped — draining")
+            logger.debug("STT streaming session stopped — draining")
 
     async def aclose(self) -> None:
         self.stop()
@@ -203,8 +206,10 @@ class StreamingSession:
                 if interim_parts:
                     self._result_q.put({"text": " ".join(interim_parts), "is_final": False})
         except Exception as e:
-            logger.warning("Google speech recognition failed (%s)", type(e).__name__)
-            self._result_q.put({"error": "Google speech recognition failed. Try speaking again."})
+            self._result_q.put({
+                "error": "Google speech recognition failed. Try speaking again.",
+                "error_type": type(e).__name__,
+            })
         finally:
             self._result_q.put(None)  # signal that the session is done
-            logger.info("STT streaming session finished")
+            logger.debug("STT streaming session finished")

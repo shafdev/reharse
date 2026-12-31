@@ -4,7 +4,7 @@
 # The simplified interface uses batch transcription (one call per utterance).
 
 from abc import ABC, abstractmethod
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 
 class Transcript(TypedDict):
@@ -14,6 +14,7 @@ class Transcript(TypedDict):
 
 class RecognitionError(TypedDict):
     error: str
+    error_type: NotRequired[str]
 
 
 # A final transcript covers a segment. None means the whole stream is drained.

@@ -803,6 +803,7 @@ async function drainAudioQueue(socket) {
 
 function finishPlayback(socket) {
   if (!state.allChunksSent || state.queueRunning || state.audioQueue.length) return;
+  const playbackFailed = Boolean(state.playbackError);
   state.allChunksSent = false;
   state.playingOpening = false;
   state.liveUserMessage = null;
@@ -818,7 +819,7 @@ function finishPlayback(socket) {
   state.replyText = "";
   state.playbackError = "";
   if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: "tts_playback_done" }));
+    socket.send(JSON.stringify({ type: "tts_playback_done", failed: playbackFailed }));
   }
 }
 

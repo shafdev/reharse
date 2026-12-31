@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -209,7 +211,7 @@ async def test_text_history_follows_its_account_across_browsers(demo):
 
 async def voice_request(
     conversation_id, key=None, origin="https://demo.test", *,
-    pause=False, playback_done=False, finish=False,
+    pause=False, playback_done=False, finish=False, playback_failed=False, delay_disconnect=False,
 ):
     incoming = [{"type": "websocket.connect"}]
     if key is not None:
@@ -222,7 +224,9 @@ async def voice_request(
             incoming.append({"type": "websocket.receive", "text": '{"type":"finish"}'})
         if playback_done:
             incoming.extend([
-                {"type": "websocket.receive", "text": '{"type":"tts_playback_done"}'},
+                {"type": "websocket.receive", "text": json.dumps({
+                    "type": "tts_playback_done", "failed": playback_failed,
+                })},
                 {"type": "websocket.receive", "bytes": b"mock PCM"},
             ])
         if pause and not finish:
@@ -238,7 +242,10 @@ async def voice_request(
     events = []
 
     async def receive():
-        return next(incoming)
+        event = next(incoming)
+        if delay_disconnect and event["type"] == "websocket.disconnect":
+            await asyncio.sleep(0.01)
+        return event
 
     async def send(event):
         events.append(event)
@@ -318,6 +325,115 @@ def mock_voice(monkeypatch):
     monkeypatch.setattr(synthesis, "GCPTTSProvider", Synthesis)
 
     return Synthesis
+
+
+async def test_turn_logs_are_searchable_and_exclude_content(demo, mock_voice, caplog):
+    caplog.set_level(logging.INFO, logger="app.interview")
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={})
+        cid = created.json()["id"]
+        auth = {"type": "model_key", "key": "private-key", "access_token": "reviewer-one"}
+        await voice_request(cid, auth)
+        await client.post(
+            f"/api/conversations/{cid}/messages", json={"content": "private answer"},
+            headers={"X-OpenAI-API-Key": "private-key"},
+        )
+
+    rows = [r.getMessage() for r in caplog.records if r.name == "app.interview"]
+    voice = [row for row in rows if "mode=voice" in row]
+    assert all(f"interview={cid} " in row for row in rows)
+    assert len({row.split("trace=")[1].split()[0] for row in voice}) == 1
+    events = [row.split("event=")[1].split()[0] for row in voice if "turn=1 " in row]
+    assert events == [
+        "stt.started", "speech.ended", "stt.completed", "context.started", "context.completed",
+        "model.started", "model.first_token", "model.completed", "save.started", "save.completed",
+        "speech_output.started", "speech_output.sent", "playback.waiting",
+        "socket.disconnected", "connection.closed",
+    ]
+    assert any("mode=text" in row and "event=save.completed duration_ms=" in row for row in rows)
+    for private in ("private-key", "reviewer-one", "Spoken message", "private answer", "Reply to"):
+        assert private not in caplog.text
+
+
+async def test_voice_recognition_and_model_failures_keep_the_turn_id(
+    demo, mock_voice, monkeypatch, caplog,
+):
+    caplog.set_level(logging.INFO, logger="app.interview")
+    auth = {"type": "model_key", "key": "rejected-demo-key", "access_token": "reviewer-one"}
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={})
+        cid = created.json()["id"]
+        await voice_request(cid, auth)
+        assert "turn=1 event=model.failed" in caplog.text
+        assert "error=AuthenticationError" in caplog.text
+        assert "rejected-demo-key" not in caplog.text
+        monkeypatch.setattr(
+            speech.GCPSTTProvider, "poll",
+            lambda self: [{"error": "Try again.", "error_type": "PermissionDenied"}],
+        )
+        await voice_request(cid, auth)
+        assert "turn=1 event=stt.failed error=PermissionDenied" in caplog.text
+
+
+async def test_voice_errors_hide_provider_details_and_keep_the_stage(
+    demo, mock_voice, monkeypatch, caplog,
+):
+    caplog.set_level(logging.INFO, logger="app.interview")
+    auth = {"type": "model_key", "key": "private-key", "access_token": "reviewer-one"}
+
+    async def broken_audio(self, text):
+        raise RuntimeError("secret provider details")
+
+    async def broken_save(*args):
+        raise OSError("private SQL details")
+
+    async with browser() as client:
+        response = await client.post(
+            "/api/conversations", json={"interview_type": InterviewType.PROJECT},
+        )
+        cid = response.json()["id"]
+        monkeypatch.setattr(mock_voice, "synthesize", broken_audio)
+        await voice_request(
+            cid, {**auth, "speak_opening": True}, playback_done=True, playback_failed=True,
+        )
+        assert "event=tts.failed" in caplog.text and "error=RuntimeError" in caplog.text
+        assert "event=playback.failed" in caplog.text
+        monkeypatch.setattr(db, "add_turn", broken_save)
+        events = await voice_request(cid, auth)
+        assert events[-1]["code"] == 1011
+        assert "event=save.failed" in caplog.text and "error=OSError" in caplog.text
+        for private in ("secret provider details", "private SQL details", "private-key"):
+            assert private not in caplog.text
+            assert private not in str(events)
+
+
+@pytest.mark.parametrize("delay_disconnect", [True, False])
+async def test_playback_warns_only_while_connected(
+    demo, mock_voice, monkeypatch, caplog, delay_disconnect,
+):
+    monkeypatch.setattr(ws_test, "PLAYBACK_WARNING_SECONDS", 0)
+    auth = {"type": "model_key", "key": "test-key", "access_token": "reviewer-one"}
+    async with browser() as client:
+        created = await client.post("/api/conversations", json={})
+        cid = created.json()["id"]
+        await voice_request(cid, auth, delay_disconnect=delay_disconnect)
+    await asyncio.sleep(0.01)
+    assert caplog.text.count("event=playback.slow") == int(delay_disconnect)
+
+
+async def test_slow_stage_warns_once_before_returning(monkeypatch, caplog):
+    from app import interview_log
+
+    monkeypatch.setattr(interview_log, "SLOW_SECONDS", 0)
+    trace = interview_log.InterviewLog("voice", "bad-path\\nsecret")
+    with trace.step("model"):
+        await asyncio.sleep(0.01)
+        assert "event=model.slow" in caplog.text
+    with trace.step("save"):
+        pass
+    await asyncio.sleep(0.01)
+    assert caplog.text.count("event=model.slow") == 1
+    assert "save.slow" not in caplog.text and "secret" not in caplog.text
 
 
 async def test_voice_and_text_take_fresh_material_snapshots(demo, mock_voice, monkeypatch):

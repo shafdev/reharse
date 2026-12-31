@@ -154,7 +154,7 @@ class VoiceActivityDetector:
                         self.state = VADState.SPEECH
                         self._speech_frames  = 0  # reset for next time
                         self._silence_frames = 0
-                        logger.info("VAD → SPEECH")
+                        logger.debug("VAD → SPEECH")
                         return "speech_started"
                 else:
                     # A silent frame resets the run — we need N *consecutive* voiced frames.
@@ -175,7 +175,7 @@ class VoiceActivityDetector:
                         self._speech_frames      = 0
                         # Start the hangover window so the caller can capture the tail.
                         self._hangover_remaining = self.HANGOVER_FRAMES
-                        logger.info(
+                        logger.debug(
                             "VAD → SILENCE (after %.1fs of silence)",
                             self._silence_threshold * self.FRAME_DURATION_S,
                         )
@@ -212,4 +212,4 @@ class VoiceActivityDetector:
         # Clear the LSTM's internal hidden state so audio from the previous
         # session doesn't influence detection in the next one.
         self._model.reset_states()
-        logger.info("VAD reset")
+        logger.debug("VAD reset")

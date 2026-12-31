@@ -1,13 +1,10 @@
 # backend/app/providers/tts/gcp.py
 import asyncio
-import logging
 
 from google.cloud import texttospeech
 
 from ...config import get_settings
 from .base import TTSProvider
-
-logger = logging.getLogger(__name__)
 
 
 class GCPTTSProvider(TTSProvider):
@@ -62,16 +59,12 @@ class GCPTTSProvider(TTSProvider):
 
         # This inner function performs the blocking network call
         def sync_call() -> bytes:
-            try:
-                response = self.client.synthesize_speech(
-                    input=synthesis_input,
-                    voice=voice_params,
-                    audio_config=self._audio_config,
-                )
-                return response.audio_content
-            except Exception as e:
-                logger.error(f"GCP TTS error: {e}")
-                return b""
+            response = self.client.synthesize_speech(
+                input=synthesis_input,
+                voice=voice_params,
+                audio_config=self._audio_config,
+            )
+            return response.audio_content
 
         # Run the blocking call in the default executor (thread pool)
         loop = asyncio.get_running_loop()

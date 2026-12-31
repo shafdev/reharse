@@ -11,6 +11,61 @@ Rehearse is a voice and text chat app for interview practice. FastAPI serves the
 
 Settings offers OpenAI, DeepSeek, and any additional endpoints configured by the server operator. Set `OPENAI_BASE_URL` and `OPENAI_MODEL` to choose the default. Add other OpenAI-compatible endpoints with `OPENAI_ENDPOINT_MODELS`, a JSON object mapping base URLs to model IDs. The server checks the selected URL before forwarding the key.
 
+## Dedicated application log on the VM
+
+For the existing `rehearse.service` user unit, run these commands once as the service
+owner from the checkout on the VM. Install `logrotate` first if it is missing
+(`sudo apt-get install logrotate`).
+
+```bash
+bash scripts/setup-rehearse-logs.sh
+# Wait until active interviews have ended before restarting.
+systemctl --user restart rehearse.service
+systemctl --user is-active rehearse.service rehearse-logrotate.timer
+tail -n 50 -F ~/.local/state/rehearse/rehearse.log
+```
+
+The systemd drop-in sends the service's standard output and error to the same private
+file. This includes Rehearse events, Uvicorn access logs, startup output and tracebacks.
+The file survives deployments. The journal can still show service lifecycle events.
+PostgreSQL and the reverse proxy run as separate services. Local terminal runs keep
+their console output.
+
+The user timer checks every 15 minutes. It rotates daily or when the file exceeds
+10 MiB at a check and keeps five compressed archives. This is a threshold, not a hard
+disk quota. Rotation uses `copytruncate` so the server can keep writing without
+a restart. A line written between copying and truncation can be lost.
+
+## Trace a stalled interview
+
+At the default `LOG_LEVEL=INFO`, each `app.interview` entry includes the interview UUID,
+a trace ID for one voice connection or HTTP request, and a voice turn counter. Voice turn 0
+covers setup and the opening question. Reconnecting starts a fresh trace.
+
+```bash
+logs="$HOME/.local/state/rehearse"
+grep -F 'app.interview:' "$logs/rehearse.log" | tail -n 60
+tail -n 100 -F "$logs/rehearse.log" | grep --line-buffered -F 'trace=REPLACE_ME '
+zgrep -F 'trace=REPLACE_ME ' "$logs"/rehearse.log.*.gz
+```
+
+Use the first command to find a trace ID. Substitute it in the second command to follow
+one connection or in the third to search older archives. Search for `interview=<uuid>`
+to include reconnects, text and feedback.
+A normal voice answer goes through speech recognition (`stt`), context loading, model
+generation, saving, speech output and browser playback. Durations are in milliseconds.
+`model.first_token` measures time to the first text returned by the provider.
+
+- `microphone.no_data` means the server received no WebSocket messages for 15 seconds
+  while listening. A silent microphone normally still sends frames.
+- `model.slow`, `save.slow` and `tts.slow` warn once after 15 seconds in a stage.
+  TTS timing is per chunk. These warnings leave the operation running.
+- `playback.slow` means the browser has yet to acknowledge playback 45 seconds after
+  audio transmission. Long replies can also cause this. Check for `control.pause`,
+  `playback.failed`, a disconnect, or a later `playback.completed`.
+- `*.failed` events include safe error metadata when available. The interview logger
+  omits transcript text, audio, API keys, access tokens and raw provider exceptions.
+
 ## End an interview and review your answers
 
 Select **End interview** in a voice or text interview. Review any final draft or speech

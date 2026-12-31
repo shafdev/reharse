@@ -81,14 +81,11 @@ class OpenAILLMProvider(LLMProvider):
             # Validate JSON against our exact Pydantic schema
             return schema_cls.model_validate_json(raw_content)
 
-        except ValidationError as e:
-            logger.warning(
-                f"Failed to validate LLM output against {schema_cls.__name__}. "
-                f"Retrying. Error: {e}"
-            )
+        except ValidationError:
+            logger.warning("Invalid model response for %s", schema_cls.__name__)
             raise
         except Exception as e:
-            logger.error(f"OpenAI API error: {e}")
+            logger.error("OpenAI API error (%s)", type(e).__name__)
             raise
 
     async def generate_question(self, context: dict) -> QuestionOutput:
